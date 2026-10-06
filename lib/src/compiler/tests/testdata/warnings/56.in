@@ -1,0 +1,12 @@
+rule test {
+  strings:
+    $a = /foo.*bar/s
+    $b = /foo.*?bar/s
+    $c = /foo.*bar/
+    $d = /foo[.*]bar/s
+    $e = /[]a.*]foo.*bar/s
+    $f = /[[:alpha:].*]foo.*bar/s
+    $g = /[[a-z].*]foo.*bar/s
+  condition:
+    any of them
+}
