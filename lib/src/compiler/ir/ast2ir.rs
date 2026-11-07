@@ -1137,7 +1137,8 @@ fn anchor_patterns(ctx: &mut CompileContext) {
                     // `<quantifier> of (<pattern set>) in (..)`: all patterns
                     // in the set can match anywhere within the range and must
                     // be marked non-anchorable.
-                    OfAnchor::In { .. } => {
+                    // The same applies to `within`.
+                    OfAnchor::In { .. } | OfAnchor::Within(_) => {
                         for pattern in &of.items {
                             ctx.current_rule_patterns[pattern.as_usize()]
                                 .make_non_anchorable();
@@ -1264,6 +1265,8 @@ fn of_expr_from_ast<'src>(
         None => 0,
         Some(ast::MatchAnchor::At(_)) => 1,
         Some(ast::MatchAnchor::In(_)) => 2,
+        // The distance is evaluated only once, it doesn't need a variable.
+        Some(ast::MatchAnchor::Within(_)) => 0,
     };
 
     // Reserve the loop's stack frame before compiling `quantifier` and
@@ -1408,6 +1411,36 @@ fn of_expr_from_ast<'src>(
         }
     }
 
+    // `within` limits the distance between the matches of different
+    // patterns. If the quantifier requires at most one pattern, it has no
+    // effect (e.g. `any of them within 100` is the same as `any of them`).
+    if let Some(anchor @ ast::MatchAnchor::Within(_)) = &of.anchor {
+        let const_value =
+            |expr: &ExprId| ctx.ir.get(*expr).type_value().try_as_const_i128();
+        let at_most_one = match &quantifier {
+            Quantifier::None | Quantifier::Any => true,
+            Quantifier::All => items.len() <= 1,
+            Quantifier::Expr(expr) => {
+                matches!(const_value(expr), Some(value) if value <= 1)
+            }
+            Quantifier::Percentage(expr) => matches!(
+                const_value(expr),
+                Some(percentage)
+                    if (items.len() as f64 * percentage as f64 / 100.0).ceil() <= 1.0
+            ),
+        };
+
+        if at_most_one {
+            ctx.warnings.add(|| {
+                warnings::RedundantWithin::build(
+                    ctx.report_builder,
+                    ctx.report_builder.span_to_code_loc(of.quantifier.span()),
+                    ctx.report_builder.span_to_code_loc(anchor.span()),
+                )
+            });
+        }
+    }
+
     let anchor = anchor_from_ast(ctx, &of.anchor)?;
 
     let expr = match items {
@@ -1427,6 +1460,7 @@ fn of_expr_from_ast<'src>(
 
             let of_anchor = match anchor {
                 MatchAnchor::None => OfAnchor::None,
+                MatchAnchor::Within(distance) => OfAnchor::Within(distance),
                 MatchAnchor::At(offset) => OfAnchor::At {
                     offset,
                     var: (!matches!(ctx.ir.get(offset), Expr::Const(_)))
@@ -1924,6 +1958,9 @@ fn anchor_from_ast<'src>(
         Some(ast::MatchAnchor::In(in_)) => {
             Ok(MatchAnchor::In(range_from_ast(ctx, &in_.range)?))
         }
+        Some(ast::MatchAnchor::Within(within)) => Ok(MatchAnchor::Within(
+            non_negative_integer_from_ast(ctx, &within.expr)?,
+        )),
         None => Ok(MatchAnchor::None),
     }
 }

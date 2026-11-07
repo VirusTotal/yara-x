@@ -257,7 +257,7 @@ pub(super) fn dfs_common(
 
     let push_anchor = |anchor: &MatchAnchor, stack: &mut Vec<_>| match anchor {
         MatchAnchor::None => {}
-        MatchAnchor::At(expr) => {
+        MatchAnchor::At(expr) | MatchAnchor::Within(expr) => {
             stack.push(Event::Enter((*expr, EventContext::None)));
         }
         MatchAnchor::In(range) => {
@@ -387,8 +387,9 @@ pub(super) fn dfs_common(
         Expr::OfPatternSet(of_pattern_set) => {
             match &of_pattern_set.anchor {
                 crate::compiler::ir::OfAnchor::None => {}
-                crate::compiler::ir::OfAnchor::At { offset, .. } => {
-                    stack.push(Event::Enter((*offset, EventContext::None)));
+                crate::compiler::ir::OfAnchor::At { offset: expr, .. }
+                | crate::compiler::ir::OfAnchor::Within(expr) => {
+                    stack.push(Event::Enter((*expr, EventContext::None)));
                 }
                 crate::compiler::ir::OfAnchor::In { range, .. } => {
                     stack.push(Event::Enter((
