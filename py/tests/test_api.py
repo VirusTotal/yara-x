@@ -264,6 +264,30 @@ def test_scanner_max_matches_per_pattern():
   assert len(matching_rules) == 1
 
 
+def test_scanner_max_matches_reached():
+  compiler = yara_x.Compiler()
+  compiler.add_source('rule test {strings: $a = "foo" condition: #a == 3}')
+
+  scanner = yara_x.Scanner(compiler.build())
+
+  # With the default limit the rule matches and nothing is reported.
+  results = scanner.scan(b'foofoofoo')
+  assert len(results.matching_rules) == 1
+  assert results.max_matches_reached == ()
+
+  # With a limit of 2, `$a` reaches it and the rule doesn't match.
+  scanner.max_matches_per_pattern(2)
+  results = scanner.scan(b'foofoofoo')
+  assert len(results.matching_rules) == 0
+  assert len(results.max_matches_reached) == 1
+
+  rule, pattern = results.max_matches_reached[0]
+  assert rule.identifier == 'test'
+  assert rule.namespace == 'default'
+  assert pattern.identifier == '$a'
+  assert len(pattern.matches) == 2
+
+
 def test_scanner_fast_scan():
   compiler = yara_x.Compiler()
   compiler.add_source('rule test {strings: $a = "foo" condition: $a}')

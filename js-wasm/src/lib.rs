@@ -23,6 +23,20 @@ struct ScanResult {
     errors: Vec<String>,
     warnings: Vec<String>,
     matches: Vec<RuleMatch>,
+    /// Patterns that reached the maximum number of matches per pattern.
+    max_matches_reached: Vec<MaxMatchesReached>,
+}
+
+/// A pattern that reached the maximum number of matches per pattern during
+/// a scan, and the rule it belongs to. Its later matches were ignored, so the
+/// result of the rule may be incorrect.
+#[cfg(any(target_family = "wasm", test))]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct MaxMatchesReached {
+    namespace: String,
+    rule: String,
+    pattern: String,
 }
 
 #[cfg(any(target_family = "wasm", test))]
@@ -94,6 +108,7 @@ fn scan_rules(rule_sources: &[String], payload: &[u8]) -> ScanResult {
             errors: compile_outcome.errors,
             warnings: compile_outcome.warnings,
             matches: vec![],
+            max_matches_reached: vec![],
         };
     }
 
@@ -103,6 +118,7 @@ fn scan_rules(rule_sources: &[String], payload: &[u8]) -> ScanResult {
             errors: vec!["internal error: rules were not built".to_owned()],
             warnings: compile_outcome.warnings,
             matches: vec![],
+            max_matches_reached: vec![],
         };
     };
 
@@ -152,6 +168,7 @@ fn scan_compiled_rules(
                     )],
                     warnings,
                     matches: vec![],
+                    max_matches_reached: vec![],
                 };
             }
         }
@@ -218,13 +235,29 @@ fn scan_compiled_rules(
                 })
                 .collect::<Vec<_>>();
 
-            ScanResult { valid: true, errors: vec![], warnings, matches }
+            let max_matches_reached = scan_results
+                .max_matches_reached()
+                .map(|(rule, pattern)| MaxMatchesReached {
+                    namespace: rule.namespace().to_owned(),
+                    rule: rule.identifier().to_owned(),
+                    pattern: pattern.identifier().to_owned(),
+                })
+                .collect::<Vec<_>>();
+
+            ScanResult {
+                valid: true,
+                errors: vec![],
+                warnings,
+                matches,
+                max_matches_reached,
+            }
         }
         Err(err) => ScanResult {
             valid: false,
             errors: vec![format!("scan failed: {err}")],
             warnings,
             matches: vec![],
+            max_matches_reached: vec![],
         },
     }
 }

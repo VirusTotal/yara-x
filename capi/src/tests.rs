@@ -20,7 +20,8 @@ use crate::{
     yrx_scanner_destroy, yrx_scanner_fast_scan, yrx_scanner_finish,
     yrx_scanner_iter_slowest_rules, yrx_scanner_max_matches_per_pattern,
     yrx_scanner_on_console_log, yrx_scanner_on_matching_rule,
-    yrx_scanner_scan, yrx_scanner_scan_block, yrx_scanner_scan_file,
+    yrx_scanner_on_max_matches_reached, yrx_scanner_scan,
+    yrx_scanner_scan_block, yrx_scanner_scan_file,
     yrx_scanner_set_global_bool, yrx_scanner_set_global_float,
     yrx_scanner_set_global_int, yrx_scanner_set_global_json,
     yrx_scanner_set_global_str, yrx_scanner_set_module_data,
@@ -599,6 +600,116 @@ fn capi_max_matches_per_pattern() {
         yrx_scanner_scan(scanner, data.as_ptr(), data.len());
 
         assert_eq!(matches, 1);
+
+        yrx_scanner_destroy(scanner);
+        yrx_rules_destroy(rules);
+    }
+}
+
+extern "C" fn on_max_matches_reached(
+    rule: *const YRX_RULE,
+    pattern: *const YRX_PATTERN,
+    user_data: *mut c_void,
+) {
+    let reached = unsafe { (user_data as *mut Vec<String>).as_mut().unwrap() };
+    let mut rule_ptr = std::ptr::null();
+    let mut rule_len = 0;
+    let mut pattern_ptr = std::ptr::null();
+    let mut pattern_len = 0;
+    unsafe {
+        assert_eq!(
+            yrx_rule_identifier(rule, &mut rule_ptr, &mut rule_len),
+            YRX_RESULT::YRX_SUCCESS
+        );
+        assert_eq!(
+            yrx_pattern_identifier(
+                pattern,
+                &mut pattern_ptr,
+                &mut pattern_len
+            ),
+            YRX_RESULT::YRX_SUCCESS
+        );
+        let rule = std::slice::from_raw_parts(rule_ptr, rule_len);
+        let pattern = std::slice::from_raw_parts(pattern_ptr, pattern_len);
+        reached.push(format!(
+            "{}:{}",
+            std::str::from_utf8(rule).unwrap(),
+            std::str::from_utf8(pattern).unwrap()
+        ));
+    }
+}
+
+#[test]
+fn capi_max_matches_reached() {
+    unsafe {
+        let mut compiler = std::ptr::null_mut();
+        yrx_compiler_create(0, &mut compiler);
+
+        let src = c"rule test { strings: $a = \"foo\" condition: #a == 3 }";
+        yrx_compiler_add_source(compiler, src.as_ptr());
+
+        let rules = yrx_compiler_build(compiler);
+        yrx_compiler_destroy(compiler);
+
+        let mut scanner = std::ptr::null_mut();
+        yrx_scanner_create(rules, &mut scanner);
+
+        let mut matches = 0;
+        yrx_scanner_on_matching_rule(
+            scanner,
+            Some(on_rule_match_increase_counter),
+            &mut matches as *mut i32 as *mut c_void,
+        );
+
+        let mut reached: Vec<String> = Vec::new();
+        assert_eq!(
+            yrx_scanner_on_max_matches_reached(
+                scanner,
+                Some(on_max_matches_reached),
+                &mut reached as *mut Vec<String> as *mut c_void,
+            ),
+            YRX_RESULT::YRX_SUCCESS
+        );
+
+        let data = b"foofoofoo";
+
+        // With the default limit, the rule matches and nothing is reported.
+        yrx_scanner_scan(scanner, data.as_ptr(), data.len());
+        assert_eq!(matches, 1);
+        assert!(reached.is_empty());
+
+        // With a limit of 2, `$a` reaches it and the rule doesn't match.
+        yrx_scanner_max_matches_per_pattern(scanner, 2);
+        yrx_scanner_scan(scanner, data.as_ptr(), data.len());
+        assert_eq!(matches, 1);
+        assert_eq!(reached, vec!["test:$a".to_string()]);
+
+        // Also when scanning in blocks.
+        reached.clear();
+        yrx_scanner_scan_block(scanner, 0, data.as_ptr(), data.len());
+        yrx_scanner_finish(scanner);
+        assert_eq!(matches, 1);
+        assert_eq!(reached, vec!["test:$a".to_string()]);
+
+        // Without the callback, nothing is reported.
+        reached.clear();
+        yrx_scanner_on_max_matches_reached(
+            scanner,
+            None,
+            std::ptr::null_mut(),
+        );
+        yrx_scanner_scan_block(scanner, 0, data.as_ptr(), data.len());
+        yrx_scanner_finish(scanner);
+        assert!(reached.is_empty());
+
+        assert_eq!(
+            yrx_scanner_on_max_matches_reached(
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+            ),
+            YRX_RESULT::YRX_INVALID_ARGUMENT
+        );
 
         yrx_scanner_destroy(scanner);
         yrx_rules_destroy(rules);
