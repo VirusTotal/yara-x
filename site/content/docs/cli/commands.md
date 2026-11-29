@@ -174,6 +174,23 @@ yr scan --recursive --exclude ./files/private rules.yar ./files
 yr scan --exclude ./files/excluded.bin --exclude ./files/private rules.yar ./files
 ```
 
+### --fast-scan, -f
+
+Enables fast-scan mode.
+
+In fast-scan mode, scanning is optimized for speed by avoiding tracking multiple
+matches for patterns when they are only used in simple boolean checks. The
+scanner stops tracking matches for a pattern as soon as the first match is
+found, provided that the pattern is not used in any context that requires
+knowing all occurrences (like `#a`, `@a`, `!a`).
+
+As a consequence, options like `--print-strings` won't output all matching
+patterns, but only the first occurrence of some of the patterns.
+
+### --ignore-invalid-rules
+
+Ignores rules that fail to compile and continues with the valid ones.
+
 ### --ignore-module \<MODULE\>
 
 Rules that use the specified module will be ignored, as well as any rules that
@@ -413,6 +430,10 @@ separated by a semicolon (`:`), like in `my_namespace:my_rules.yar`. All
 rules in the path will be put under the specified namespace, isolated from
 rules in other namespaces.
 
+### --define <VAR=VALUE>
+
+See [--define](#--define-varvalue) for the scan command.
+
 ### --disable-warnings
 
 See [--disable-warnings](#--disable-warnings) for the scan command.
@@ -420,6 +441,10 @@ See [--disable-warnings](#--disable-warnings) for the scan command.
 ### --include-dir <PATH>, -I <PATH>
 
 See [--include-dir](#--include-dir-path--i-path) for the scan command.
+
+### --ignore-invalid-rules
+
+See [--ignore-invalid-rules](#--ignore-invalid-rules) for the scan command.
 
 ### --ignore-module <MODULE>
 
@@ -565,6 +590,28 @@ it directly modifies the source files to fix the warnings.
 
 ```
 yr fix encoding [OPTIONS] <RULES_PATH>
+```
+
+------
+
+## completion
+
+Outputs shell completion code for the specified shell.
+
+The syntax for this command is:
+
+```
+yr completion <SHELL>
+```
+
+`<SHELL>` is one of `bash`, `elvish`, `fish`, `powershell` or `zsh`.
+
+The command writes the completion script to the standard output, so it must be
+redirected to the location where the shell looks for completions. For example:
+
+```
+yr completion bash > $(brew --prefix)/etc/bash_completion.d/yr
+yr completion zsh > "${fpath[1]}/_yr"
 ```
 
 ------
