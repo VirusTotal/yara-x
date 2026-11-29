@@ -25,7 +25,7 @@ use rustc_hash::FxHashMap as HashMap;
 use thiserror::Error;
 
 use crate::compiler::{RuleId, Rules};
-use crate::models::Rule;
+use crate::models::{Pattern, Rule};
 use crate::modules::{
     ModuleContext, ModuleError, RegisteredModule, module_by_name,
 };
@@ -1191,6 +1191,43 @@ impl<'a, 'r> ScanResults<'a, 'r> {
     /// order.
     pub fn non_matching_rules(&self) -> NonMatchingRules<'_, 'r> {
         NonMatchingRules::new(self.scanner.ctx(), self.scanner.rules_bitmap())
+    }
+
+    /// Returns an iterator that yields the patterns that reached the maximum
+    /// number of matches per pattern during the scan, each one with the rule
+    /// it belongs to.
+    ///
+    /// When a pattern reaches the limit set with
+    /// [`Scanner::max_matches_per_pattern`] (1,000,000 by default), its later
+    /// matches are ignored. Conditions that depend on those matches, like
+    /// `#a`, `@a[i]`, `$a at ...`, `$a in (...)` or loops over the matches,
+    /// may then give a different result than they would with all the
+    /// matches, so the result of the rule may be incorrect.
+    ///
+    /// Matching and non-matching rules are included, and private rules and
+    /// patterns too. A pattern shared by several rules (identical patterns
+    /// share their matches) is yielded once for each of them. The iterator
+    /// is empty, and costs nothing, when no pattern reached the limit.
+    pub fn max_matches_reached(
+        &self,
+    ) -> impl Iterator<Item = (Rule<'a, 'r>, Pattern<'a, 'r>)> + 'a {
+        let ctx = self.scanner.ctx();
+        let rules = ctx.compiled_rules;
+        let reached = &ctx.tracker.max_matches_reached;
+
+        // Rules are only visited when some pattern reached the limit.
+        let num_rules = if reached.is_empty() { 0 } else { rules.num_rules() };
+
+        (0..num_rules).flat_map(move |rule_id| {
+            let rule_info = rules.get(RuleId::from(rule_id));
+            Rule { ctx: Some(ctx), rules, rule_info }
+                .patterns()
+                .include_private(true)
+                .filter(move |pattern| reached.contains(&pattern.id()))
+                .map(move |pattern| {
+                    (Rule { ctx: Some(ctx), rules, rule_info }, pattern)
+                })
+        })
     }
 
     /// Returns the protobuf produced by a YARA module after processing the

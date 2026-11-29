@@ -87,6 +87,10 @@ pub(crate) struct MatchTracker<'r> {
     pub matching_patterns: BitVec<u8, Lsb0>,
     /// True if at least one pattern matched since the last reset.
     pub has_pattern_matches: bool,
+    /// Patterns that reached the maximum number of matches allowed per
+    /// pattern during the current scan. Any later matches of these patterns
+    /// were dropped. Each pattern appears at most once.
+    pub max_matches_reached: Vec<PatternId>,
     /// When scanning in multi-block mode, records the absolute ranges of
     /// matches newly inserted or extended during the current block so
     /// [`crate::scanner::blocks::Scanner`] can extract snippets in
@@ -509,6 +513,7 @@ impl ScanContext<'_, '_> {
 
         // Clear the set that tracks the patterns that has been disabled.
         self.tracker.disabled_patterns.fill(false);
+        self.tracker.max_matches_reached.clear();
 
         self.tracker.unconfirmed_matches.clear();
         if let Some(bm) = &mut self.tracker.block_matches {
@@ -2215,6 +2220,11 @@ fn track_match(
             }
         }
         AddResult::MaxMatchesReached => {
+            // The pattern is disabled below, so this rarely happens more than
+            // once per pattern, and the list is usually empty or very short.
+            if !tracker.max_matches_reached.contains(&pattern_id) {
+                tracker.max_matches_reached.push(pattern_id);
+            }
             disable_pattern = true;
         }
         AddResult::Updated { extended } => {
@@ -2465,6 +2475,7 @@ impl<'r> ScanContext<'r, '_> {
                     num_patterns as usize,
                 ),
                 has_pattern_matches: false,
+                max_matches_reached: Vec::new(),
                 block_matches: None,
                 compiled_rules: rules,
                 fast_scan: false,
