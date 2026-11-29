@@ -160,12 +160,27 @@ rules = yara_x.compile("rule test { condition: true }")
 
 ---------
 
+### module_names()
+
+Function that returns a tuple with the names of the supported modules. These
+are the modules that can be used in `import` statements in your rules.
+
+Returns: `tuple` of `str`
+
+#### Example
+
+```python
+"pe" in yara_x.module_names()
+```
+
+---------
+
 ### Compiler
 
 Type that represents a YARA-X compiler. It takes one or more sets of YARA
 rules in text form and compile them into a [Rules](#rules) object.
 
-#### .\_\_init\_\_(relaxed_re_syntax=False)
+#### .\_\_init\_\_(relaxed_re_syntax=False, error_on_slow_pattern=False, includes_enabled=True, ignore_invalid_rules=False)
 
 Compiler constructor. The `relaxed_re_syntax` argument controls whether the
 compiler should adopt a more relaxed syntax check for regular expressions,
@@ -177,6 +192,16 @@ characters (e.g., \R is interpreted as a literal 'R'). It also allows some
 special characters to appear unescaped, inferring their meaning from the
 context (e.g., `{` and `}` in `/foo{}bar/` are literal, but in `/foo{0,1}bar/`
 they form the repetition operator `{0,1}`).
+
+The `error_on_slow_pattern` argument tells the compiler to treat slow patterns
+as errors instead of warnings.
+
+The `includes_enabled` argument controls whether `include` statements are
+honoured, and is equivalent to calling
+[.enable_includes(bool)](#enable_includesbool).
+
+The `ignore_invalid_rules` argument is equivalent to calling
+[.ignore_invalid_rules(bool)](#ignore_invalid_rulesbool).
 
 ##### Example
 
@@ -304,6 +329,40 @@ compiler = yara_x.Compiler()
 compiler.enable_includes(False)  # Disable includes
 ```
 
+#### .ignore_module(string)
+
+Tells the compiler that a YARA module should be ignored.
+
+`import` statements for the ignored module are accepted without errors, but a
+warning is issued. Any rule that makes use of the ignored module is also
+ignored, while the rest of the rules that don't rely on that module are
+compiled normally.
+
+##### Example
+
+```python
+compiler = yara_x.Compiler()
+compiler.ignore_module("cuckoo")
+```
+
+#### .ignore_invalid_rules(bool)
+
+Enables or disables ignoring the rules that fail to compile.
+
+While this is enabled, [.add_source(string, origin=None)](#add_sourcestring-originnone)
+does not raise [CompileError](#compileerror) when the source code fails to
+compile. The rules that could not be compiled are left out of the resulting
+[Rules](#rules) object, and the list of rules that were ignored, with the
+reason for each one, is available through
+[.ignored_rules()](#ignored_rules).
+
+##### Example
+
+```python
+compiler = yara_x.Compiler()
+compiler.ignore_invalid_rules(True)
+```
+
 #### .new_namespace(string)
 
 Creates a new namespace. Any further call
@@ -389,6 +448,23 @@ If `error` is `True`, it will trigger an error instead of a warning.
 compiler = yara_x.Compiler()
 compiler.allowed_tags_regex("^[a-z]+$")
 ```
+
+#### .ignored_rules()
+
+Returns the rules that the compiler ignored. Each item has the following
+attributes:
+
+- `name`: The name of the ignored rule.
+- `message`: A message describing why the rule was ignored.
+- `reason`: One of the `yara_x.IgnoredRuleReason` constants:
+  - `IgnoredRuleReason.IgnoredModule`
+  - `IgnoredRuleReason.IgnoredRule`
+  - `IgnoredRuleReason.CompileError`
+
+A rule is ignored when it uses a module passed to
+[.ignore_module(string)](#ignore_modulestring), when it depends on another
+rule that was ignored, or when it fails to compile while
+[.ignore_invalid_rules(bool)](#ignore_invalid_rulesbool) is enabled.
 
 #### .errors()
 
@@ -673,6 +749,27 @@ Note that using fast scan mode implies that not all matches will be reported.
 For instance, when iterating matches, you won't get all occurrences of the 
 pattern in the file, only the first one.
 
+#### .max_matches_per_pattern(n)
+
+Sets the maximum number of matches per pattern. Once some pattern reaches `n`
+matches it won't produce more matches.
+
+#### .console_log(callback)
+
+Sets a callback that is invoked with every message logged by the
+[console]({{< ref "console.md" >}}) module.
+
+The `callback` function receives a `str` with the message being logged, and can
+print it, append it to a file, and so on. If no callback is set these messages
+are ignored.
+
+##### Example
+
+```python
+scanner = yara_x.Scanner(rules)
+scanner.console_log(lambda message: print(message))
+```
+
 ---------
 
 ### ScanOptions
@@ -742,6 +839,10 @@ A `str` with the rule's identifier.
 
 A `str` with the rule's namespace.
 
+#### .tags
+
+A tuple of `str` with the rule's tags.
+
 #### .patterns
 
 A tuple of [Pattern](#pattern) with every pattern defined by the rule, matching
@@ -806,6 +907,41 @@ parses the data and returns a dictionary with all the metadata extracted from th
 #### .invoke()
 
 Invokes the functionality of the module.
+
+---------
+
+### Formatter
+
+Type that formats YARA source files, in the same way the `yr fmt` command does.
+
+#### .\_\_init\_\_(align_metadata=True, align_patterns=True, indent_section_headers=True, indent_section_contents=True, indent_spaces=2, newline_before_curly_brace=False, empty_line_before_section_header=True, empty_line_after_section_header=False)
+
+Formatter constructor. Each argument controls one aspect of the output:
+
+- `align_metadata`: Align the equals signs in metadata definitions.
+- `align_patterns`: Align the equals signs in pattern definitions.
+- `indent_section_headers`: Indent section headers.
+- `indent_section_contents`: Indent section contents.
+- `indent_spaces`: Number of spaces used for indentation. `0` means indent with
+  tabs instead of spaces.
+- `newline_before_curly_brace`: Insert a newline before a curly brace.
+- `empty_line_before_section_header`: Insert an empty line before a section
+  header.
+- `empty_line_after_section_header`: Insert an empty line after a section
+  header.
+
+#### .format(input, output)
+
+Formats the YARA source code read from `input` and writes the result to
+`output`. `input` is any object with a `read` method and `output` any object
+with a `write` method, so both files and in-memory buffers can be used.
+
+##### Example
+
+```python
+with open("rules.yar", "r") as input, open("formatted.yar", "w") as output:
+    yara_x.Formatter().format(input, output)
+```
 
 ---------
 
