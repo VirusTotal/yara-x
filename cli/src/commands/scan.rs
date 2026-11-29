@@ -417,6 +417,22 @@ pub fn exec_scan(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
                     .retain(|(p, _)| !file_path.eq(p));
 
                 let scan_results = scan_results?;
+
+                // Warn about rules whose result may be incorrect because one
+                // of their patterns reached the maximum number of matches, and
+                // its later matches were ignored.
+                for (rule, pattern) in scan_results.max_matches_reached() {
+                    output
+                        .send(Message::Error(format!(
+                            "{}: {} rule \"{}:{}\": pattern {} reached the maximum number of matches, results for this rule may be incorrect (see --max-matches-per-pattern)",
+                            file_path.display(),
+                            "warning:".paint(Yellow).bold(),
+                            rule.namespace(),
+                            rule.identifier(),
+                            pattern.identifier(),
+                        )))
+                        .unwrap();
+                }
                 let mut wanted_rules = match args.get_flag("negate") {
                     true => Box::new(scan_results.non_matching_rules())
                         as Box<dyn Iterator<Item = Rule>>,

@@ -373,6 +373,12 @@ impl<'a, 'r> Pattern<'a, 'r> {
         self.is_private
     }
 
+    /// Returns the pattern's ID.
+    #[inline]
+    pub(crate) fn id(&self) -> PatternId {
+        self.pattern_id
+    }
+
     /// Returns the matches found for this pattern.
     ///
     /// The returned matches are affected by [`crate::Scanner::fast_scan`].
