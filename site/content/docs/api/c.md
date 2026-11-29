@@ -675,6 +675,34 @@ about matching rules.
 
 See [YRX_ON_MATCHING_RULE](#yrx_on_matching_rule) for more details.
 
+### yrx_scanner_on_max_matches_reached
+
+```c
+enum YRX_RESULT yrx_scanner_on_max_matches_reached(
+    struct YRX_SCANNER *scanner,
+    YRX_MAX_MATCHES_CALLBACK callback,
+    void *user_data);
+```
+
+Sets a callback function that is called by the scanner after each scan for
+each pattern that reached the maximum number of matches per pattern, together
+with the rule it belongs to.
+
+When a pattern reaches the limit set with
+[yrx_scanner_max_matches_per_pattern](#yrx_scanner_max_matches_per_pattern)
+(1,000,000 by default), its later matches are ignored, so conditions that
+depend on them (like `#a`, `@a[i]`, `$a at ...` or `$a in (...)`) may give a
+different result than they would with all the matches, and the result of the
+rule may be incorrect.
+
+The callback is called for matching and non-matching rules, private rules and
+patterns included. A pattern shared by several rules (identical patterns share
+their matches) is reported once for each of them. The callback is called after
+the one set with [yrx_scanner_on_matching_rule](#yrx_scanner_on_matching_rule).
+If the callback is not set, the scanner doesn't report these patterns.
+
+See [YRX_MAX_MATCHES_CALLBACK](#yrx_max_matches_callback) for more details.
+
 ### yrx_scanner_on_console_log
 
 ```c
@@ -778,7 +806,9 @@ enum YRX_RESULT yrx_scanner_max_matches_per_pattern(
 Sets the maximum number of matches per pattern.
 
 When a pattern reaches the maximum number of matches it won't produce more
-matches.
+matches. The default is 1,000,000. See
+[yrx_scanner_on_max_matches_reached](#yrx_scanner_on_max_matches_reached) for
+knowing which patterns reached the limit during a scan.
 
 ------
 
@@ -948,6 +978,33 @@ function returns, so you cannot use the pointer outside the callback.
 It also receives the `user_data` pointer that was passed to
 [yrx_scanner_on_matching_rule](#yrx_scanner_on_matching_rule), which can point
 to arbitrary data owned by the user.
+
+------
+
+### YRX_MAX_MATCHES_CALLBACK
+
+```c
+typedef void (*YRX_MAX_MATCHES_CALLBACK)(
+    const struct YRX_RULE *rule,
+    const struct YRX_PATTERN *pattern,
+    void *user_data);
+```
+
+Callback function passed to the scanner
+via [yrx_scanner_on_max_matches_reached](#yrx_scanner_on_max_matches_reached),
+which receives notifications about patterns that reached the maximum number of
+matches per pattern.
+
+The callback receives a pointer to the rule, represented by a
+[YRX_RULE](#yrx_rule) structure, and a pointer to the pattern, represented by
+a [YRX_PATTERN](#yrx_pattern) structure. These pointers are guaranteed to be
+valid while the callback function is being executed, but they may be freed
+after the callback function returns, so you cannot use them outside the
+callback.
+
+It also receives the `user_data` pointer that was passed to
+[yrx_scanner_on_max_matches_reached](#yrx_scanner_on_max_matches_reached),
+which can point to arbitrary data owned by the user.
 
 ------
 

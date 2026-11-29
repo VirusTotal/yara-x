@@ -240,6 +240,20 @@ typedef void (*YRX_RULE_CALLBACK)(const struct YRX_RULE *rule,
 typedef void (*YRX_IMPORT_CALLBACK)(const char *module_name,
                                     void *user_data);
 
+// Callback function passed to [`yrx_scanner_on_max_matches_reached`].
+//
+// The callback receives a pointer to a rule, represented by a [`YRX_RULE`]
+// structure, and a pointer to one of its patterns, represented by a
+// [`YRX_PATTERN`] structure. These pointers are guaranteed to be valid while
+// the callback function is being executed, but they may be freed after the
+// callback function returns, so you cannot use them outside the callback.
+//
+// It also receives the `user_data` pointer that can point to arbitrary data
+// owned by the user.
+typedef void (*YRX_MAX_MATCHES_CALLBACK)(const struct YRX_RULE *rule,
+                                         const struct YRX_PATTERN *pattern,
+                                         void *user_data);
+
 // Callback function used when a YARA rule calls the console module.
 //
 // The callback function is invoked with a string representing the message
@@ -822,6 +836,30 @@ enum YRX_RESULT yrx_scanner_finish(struct YRX_SCANNER *scanner);
 enum YRX_RESULT yrx_scanner_on_matching_rule(struct YRX_SCANNER *scanner,
                                              YRX_RULE_CALLBACK callback,
                                              void *user_data);
+
+// Sets a callback function that is called by the scanner after each scan
+// for each pattern that reached the maximum number of matches per pattern,
+// together with the rule it belongs to.
+//
+// When a pattern reaches the limit set with
+// [`yrx_scanner_max_matches_per_pattern`] (1,000,000 by default), its later
+// matches are ignored, so conditions that depend on them (like `#a`,
+// `@a[i]`, `$a at ...` or `$a in (...)`) may give a different result than
+// they would with all the matches, and the result of the rule may be
+// incorrect.
+//
+// The callback is called for matching and non-matching rules, private
+// rules and patterns included. A pattern shared by several rules (identical
+// patterns share their matches) is reported once for each of them. The
+// callback is called after the one set with
+// [`yrx_scanner_on_matching_rule`]. The `user_data` pointer can be used to
+// provide additional context to your callback function. If the callback is
+// not set, the scanner doesn't report these patterns.
+//
+// See [`YRX_MAX_MATCHES_CALLBACK`] for more details.
+enum YRX_RESULT yrx_scanner_on_max_matches_reached(struct YRX_SCANNER *scanner,
+                                                   YRX_MAX_MATCHES_CALLBACK callback,
+                                                   void *user_data);
 
 // Specifies the output data structure for a module.
 //
