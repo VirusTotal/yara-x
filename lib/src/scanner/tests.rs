@@ -658,6 +658,134 @@ fn private_patterns() {
     assert!(patterns.next().is_none());
 }
 
+/// Returns the (namespace:rule, pattern) pairs that reached the maximum
+/// number of matches in a scan, sorted.
+fn reached_pairs(
+    scan_results: &crate::ScanResults<'_, '_>,
+) -> Vec<(String, String)> {
+    let mut reached: Vec<_> = scan_results
+        .max_matches_reached()
+        .map(|(rule, pattern)| {
+            (
+                format!("{}:{}", rule.namespace(), rule.identifier()),
+                pattern.identifier().to_string(),
+            )
+        })
+        .collect();
+    reached.sort();
+    reached
+}
+
+#[test]
+fn max_matches_reached() {
+    let rules = crate::compile(
+        r#"
+        rule count {
+            strings:
+              $a = "a"
+              $b = "b"
+            condition:
+              #a == 20 and $b
+        }
+        private rule shared {
+            strings:
+              $p = "a" private
+            condition:
+              $p
+        }
+        rule unaffected {
+            strings:
+              $b = "b"
+            condition:
+              $b
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut data = vec![b'a'; 20];
+    data.push(b'b');
+
+    let mut scanner = Scanner::new(&rules);
+
+    // With the default limit no pattern reaches it, and `count` matches.
+    let scan_results = scanner.scan(&data).unwrap();
+    assert!(scan_results.max_matches_reached().next().is_none());
+    assert_eq!(scan_results.matching_rules().len(), 2);
+
+    // With a limit of 10, `$a` reaches it, `#a` is 10, and `count` doesn't
+    // match. `$a` and `$p` are identical, so they share their matches and
+    // both are reported, including the private pattern of the private rule.
+    // `$b` has a single match and isn't reported.
+    scanner.max_matches_per_pattern(10);
+    let scan_results = scanner.scan(&data).unwrap();
+    assert_eq!(
+        reached_pairs(&scan_results),
+        vec![
+            ("default:count".to_string(), "$a".to_string()),
+            ("default:shared".to_string(), "$p".to_string()),
+        ]
+    );
+    assert_eq!(
+        scan_results
+            .matching_rules()
+            .map(|rule| rule.identifier())
+            .collect::<Vec<_>>(),
+        vec!["unaffected"]
+    );
+
+    // The list is reset in each scan.
+    let scan_results = scanner.scan(b"aab").unwrap();
+    assert!(scan_results.max_matches_reached().next().is_none());
+
+    // Exactly as many matches as the limit don't reach it: the limit is
+    // reached only when a match is dropped.
+    let scan_results = scanner.scan(&data[10..]).unwrap();
+    assert!(scan_results.max_matches_reached().next().is_none());
+}
+
+#[test]
+fn max_matches_reached_in_fast_scan() {
+    let rules = crate::compile(
+        r#"
+        rule boolean {
+            strings:
+              $a = "a"
+            condition:
+              $a
+        }
+        rule offsets {
+            strings:
+              $b = "b"
+            condition:
+              for any i in (1..#b) : (@b[i] == 50)
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut data = vec![b'a'; 20];
+    data.extend(vec![b'b'; 40]);
+
+    // In fast scan mode `$a` stops after its first match, which is not a
+    // match dropped because of the limit, so it isn't reported. `$b` needs
+    // all its matches, reaches the limit, and is reported.
+    let mut scanner = Scanner::new(&rules);
+    scanner.fast_scan(true).max_matches_per_pattern(10);
+    let scan_results = scanner.scan(&data).unwrap();
+    assert_eq!(
+        reached_pairs(&scan_results),
+        vec![("default:offsets".to_string(), "$b".to_string())]
+    );
+    assert_eq!(
+        scan_results
+            .matching_rules()
+            .map(|rule| rule.identifier())
+            .collect::<Vec<_>>(),
+        vec!["boolean"]
+    );
+}
+
 #[test]
 fn max_matches_per_pattern() {
     let mut compiler = crate::Compiler::new();
