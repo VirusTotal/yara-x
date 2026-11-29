@@ -100,7 +100,7 @@ This is the structure of each item in the `dynamic` array.
 
 | Field | Type                    |
 |-------|-------------------------|
-| type  | [DynType](#elf-DynType) |
+| type  | [DynType](#dyntype)     |
 | val   | integer                 |
 
 ### Section
