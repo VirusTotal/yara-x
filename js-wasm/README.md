@@ -92,9 +92,15 @@ The `.scan(...)` methods return an object detailing matches and diagnostics:
       ]
     }
   ],
+  "maxMatchesReached": [],
   "warnings": []
 }
 ```
+
+`maxMatchesReached` lists the patterns that reached the maximum number of
+matches per pattern during the scan (see `setMaxMatchesPerPattern`), as
+`{ "namespace": ..., "rule": ..., "pattern": ... }` objects. Their later
+matches were ignored, so the result of those rules may be incorrect.
 
 ---
 

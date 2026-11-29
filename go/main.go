@@ -457,6 +457,11 @@ func patternCallback(pattern *C.YRX_PATTERN, handle C.uintptr_t) {
 		panic("patternCallback didn't receive a *[]Pattern")
 	}
 
+	*patterns = append(*patterns, newPattern(pattern))
+}
+
+// Creates a new Pattern from it's C counterpart.
+func newPattern(pattern *C.YRX_PATTERN) Pattern {
 	var str *C.uint8_t
 	var len C.size_t
 
@@ -474,10 +479,10 @@ func patternCallback(pattern *C.YRX_PATTERN, handle C.uintptr_t) {
 		panic("yrx_pattern_iter_matches failed")
 	}
 
-	*patterns = append(*patterns, Pattern{
+	return Pattern{
 		identifier: C.GoStringN((*C.char)(unsafe.Pointer(str)), C.int(len)),
 		matches:    matches,
-	})
+	}
 }
 
 // This is the callback called by yrx_rule_iter_metadata

@@ -596,6 +596,25 @@ class ScanResults:
         ...
 
     @property
+    def max_matches_reached(self) -> Tuple[Tuple[Rule, Pattern], ...]:
+        r"""
+        Patterns that reached the maximum number of matches per pattern
+        during the scan.
+
+        Each item is a `(rule, pattern)` tuple. When a pattern reaches the
+        limit set with `Scanner.max_matches_per_pattern` (1,000,000 by
+        default), its later matches are ignored, so conditions that depend on
+        them (like `#a`, `@a[i]`, `$a at ...` or `$a in (...)`) may give a
+        different result than they would with all the matches, and the result
+        of the rule may be incorrect.
+
+        Matching and non-matching rules are included, private rules and
+        patterns too. A pattern shared by several rules (identical patterns
+        share their matches) appears once for each of them.
+        """
+        ...
+
+    @property
     def module_outputs(self) -> Dict[str, Any]:
         r"""
         Module output from the scan.
