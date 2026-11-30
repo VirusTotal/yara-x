@@ -3146,6 +3146,84 @@ fn hex_large_jumps() {
 }
 
 #[test]
+fn chained_patterns_many_matches() {
+    // 2-piece chained patterns (lazy and greedy) with many head matches and
+    // two tails: greedy regexps must extend every match to the last tail
+    // without quadratic work.
+    let mut data2 = b"abcd".repeat(20_000);
+    data2.extend(b"ijkl");
+    data2.extend(b"ijkl");
+
+    rule_true!(
+        r#"rule test {
+            strings:
+                $a = /abcd.*?ijkl/s
+            condition:
+                #a == 20000 and
+                @a[1] == 0 and !a[1] == 80004 and
+                @a[20000] == 79996 and !a[20000] == 8
+        }"#,
+        data2.as_slice()
+    );
+
+    rule_true!(
+        r#"rule test {
+            strings:
+                $a = /abcd.*ijkl/s
+            condition:
+                #a == 20000 and
+                @a[1] == 0 and !a[1] == 80008 and
+                @a[20000] == 79996 and !a[20000] == 12
+        }"#,
+        data2.as_slice()
+    );
+
+    // 3-piece chained patterns (unbounded, greedy, and bounded) with 20,000
+    // matches at each of the first two pieces: level-by-level verification
+    // keeps all three linear / O(N log N) instead of quadratic.
+    let mut data3 = b"abcd".repeat(20_000);
+    data3.extend(b"efgh".repeat(20_000));
+    data3.extend(b"ijkl");
+    data3.extend(b"ijkl");
+
+    rule_true!(
+        r#"rule test {
+            strings:
+                $a = { 61 62 63 64 [-] 65 66 67 68 [-] 69 6A 6B 6C }
+            condition:
+                #a == 20000 and
+                @a[1] == 0 and !a[1] == 160004 and
+                @a[20000] == 79996 and !a[20000] == 80008
+        }"#,
+        data3.as_slice()
+    );
+
+    rule_true!(
+        r#"rule test {
+            strings:
+                $a = /abcd.*efgh.*ijkl/s
+            condition:
+                #a == 20000 and
+                @a[1] == 0 and !a[1] == 160008 and
+                @a[20000] == 79996 and !a[20000] == 80012
+        }"#,
+        data3.as_slice()
+    );
+
+    rule_true!(
+        r#"rule test {
+            strings:
+                $a = { 61 62 63 64 [1000-40000] 65 66 67 68 [1000-40000] 69 6A 6B 6C }
+            condition:
+                #a == 2 and
+                @a[1] == 79992 and !a[1] == 80012 and
+                @a[2] == 79996 and !a[2] == 80008
+        }"#,
+        data3.as_slice()
+    );
+}
+
+#[test]
 fn match_at() {
     rule_true!(
         r#"

@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 #[cfg(feature = "rules-profiling")]
 use std::iter;
 use std::marker::PhantomData;
@@ -99,6 +98,17 @@ pub(crate) struct MatchTracker<'r> {
     /// total number of matches). The drawback is that the user can't retrieve
     /// all the matches for a give pattern.
     pub fast_scan: bool,
+    /// When [`HEARTBEAT_COUNTER`] is greater than or equal to this value, the
+    /// scan is aborted due to a timeout.
+    pub deadline: u64,
+}
+
+impl MatchTracker<'_> {
+    /// Returns true if the deadline for the current scan has been reached.
+    #[inline]
+    pub(crate) fn deadline_reached(&self) -> bool {
+        HEARTBEAT_COUNTER.load(Ordering::Relaxed) >= self.deadline
+    }
 }
 
 /// Structure that holds information about WASM memories and variables used
@@ -232,9 +242,6 @@ pub struct ScanContext<'r, 'd> {
         FxHashMap<String, Box<dyn MessageDyn>>,
     /// Match tracker structure that holds unconfirmed and confirmed matches.
     pub(crate) tracker: MatchTracker<'r>,
-    /// When [`HEARTBEAT_COUNTER`] is larger than this value, the scan is
-    /// aborted due to a timeout.
-    pub(crate) deadline: u64,
     /// Engines for custom base64 alphabets used by base64 string modifiers.
     ///
     /// These engines are derived from rule literals and reused across scans.
@@ -510,7 +517,7 @@ impl ScanContext<'_, '_> {
     /// Returns true if the deadline for the current scan has been reached.
     #[inline]
     pub(crate) fn deadline_reached(&self) -> bool {
-        HEARTBEAT_COUNTER.load(Ordering::Relaxed) >= self.deadline
+        self.tracker.deadline_reached()
     }
 
     /// Invokes the main function, which evaluates the rules' conditions. It
@@ -674,7 +681,7 @@ impl ScanContext<'_, '_> {
                 )
             });
 
-        self.deadline =
+        self.tracker.deadline =
             HEARTBEAT_COUNTER.load(Ordering::Relaxed) + timeout_secs;
 
         let wasm_store = self.wasm_store_mut();
@@ -822,9 +829,7 @@ impl ScanContext<'_, '_> {
                     data,
                     0,
                     |m| -> ControlFlow<ScanError> {
-                        if HEARTBEAT_COUNTER.load(Ordering::Relaxed)
-                            >= self.deadline
-                        {
+                        if self.deadline_reached() {
                             return ControlFlow::Break(ScanError::Timeout);
                         }
                         #[cfg(feature = "logging")]
@@ -853,9 +858,7 @@ impl ScanContext<'_, '_> {
             // Otherwise use the Aho-Corasick algorithm.
             _ => {
                 for ac_match in ac.daachorse.find_overlapping_iter(data) {
-                    if HEARTBEAT_COUNTER.load(Ordering::Relaxed)
-                        >= self.deadline
-                    {
+                    if self.deadline_reached() {
                         return Err(ScanError::Timeout);
                     }
                     #[cfg(feature = "logging")]
@@ -874,6 +877,13 @@ impl ScanContext<'_, '_> {
 
         #[cfg(feature = "logging")]
         log::info!("Atom matches: {}", atom_matches);
+
+        // The deadline may have been reached while verifying the last atom
+        // match (for instance inside `verify_chain_of_matches` or
+        // `verify_regexp`), leaving matches only partially updated.
+        if self.deadline_reached() {
+            return Err(ScanError::Timeout);
+        }
 
         Ok(())
     }
@@ -1062,6 +1072,9 @@ impl ScanContext<'_, '_> {
                 atom,
                 *flags,
                 |match_range| {
+                    if self.tracker.deadline_reached() {
+                        return ControlFlow::Break(());
+                    }
                     handle_sub_pattern_match(
                         &mut self.tracker,
                         &mut self.wasm,
@@ -1070,6 +1083,11 @@ impl ScanContext<'_, '_> {
                         *pattern_id,
                         Match::with_base(base, match_range),
                     );
+                    if self.tracker.deadline_reached() {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
                 },
             ),
             SubPattern::RegexpChainTail { chained_to, gap, flags } => {
@@ -1103,6 +1121,9 @@ impl ScanContext<'_, '_> {
                         atom,
                         *flags,
                         |match_range| {
+                            if self.tracker.deadline_reached() {
+                                return ControlFlow::Break(());
+                            }
                             handle_sub_pattern_match(
                                 &mut self.tracker,
                                 &mut self.wasm,
@@ -1111,6 +1132,11 @@ impl ScanContext<'_, '_> {
                                 *pattern_id,
                                 Match::with_base(base, match_range),
                             );
+                            if self.tracker.deadline_reached() {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            }
                         },
                     );
                 }
@@ -1545,6 +1571,81 @@ fn verify_full_word(
     true
 }
 
+/// Verifies a chained pattern when its final piece (`tail_sub_pattern_id`)
+/// matches at `tail_match`, and records every complete match found.
+///
+/// Patterns with large gaps (e.g. `{ 01 02 [-] 03 04 [-] 05 06 }` or
+/// `/foo.*bar/s`) are compiled into a linear chain of sub-patterns:
+///
+/// ```text
+///   S_0 --(gap_1)--> S_1 --(gap_2)--> ... --(gap_{k-1})--> S_{k-1}
+///   head             middle pieces                         tail (LastInChain)
+/// ```
+///
+/// Matches of `S_0 .. S_{k-2}` are accumulated in `tracker.unconfirmed_matches`
+/// as scanning proceeds left-to-right. When `S_{k-1}` matches, this function
+/// walks the chain backwards one level at a time to find every unconfirmed
+/// match in `S_0` that has at least one valid path to `tail_match`, and records
+/// each complete match `head.start..tail_match.end` via [`track_match`].
+///
+/// # Level-by-level traversal and complexity
+///
+/// Checking every match of one piece against every match of the next piece
+/// would take `O(N * M)` time (quadratic on chains of 3+ pieces). Instead,
+/// notice that when stepping backwards from one piece to the previous one, we
+/// don't care *which* match at the next piece we connect to—only whether *at
+/// least one* valid match exists—because the final reported match is always
+/// `head.start..tail_match.end`.
+///
+/// Consider a 3-piece pattern `A <gap> B <gap> C` where `C` just matched and
+/// we already know three matches of `B`—starting at offsets **100, 150, and
+/// 200** (`current_starts = [100, 150, 200]`)—can reach `C`. Now we want to
+/// check a match of `A` ending at offset **135**:
+///
+/// * **Unbounded gap** (e.g. `A [10-] B`, so `B` must start at `>= 135 + 10
+///   = 145`):
+///   We only need to check the **largest** start offset in `current_starts`
+///   (**200**). If `200 >= 145`, `A` connects; if even the rightmost offset
+///   were `< 145`, no smaller offset could work either. Computing the maximum
+///   once and checking each `A` with one comparison takes `O(N + M)` total.
+///
+/// * **Bounded gap** (e.g. `A [10-20] B`, so `B` must start in
+///   `(135 + 10)..=(135 + 20)`, i.e. `145..=155`):
+///   After sorting `current_starts` once (`[100, 150, 200]`), binary search
+///   (`partition_point`) jumps straight to the **first** offset `>= 145`,
+///   which is **150**:
+///   - Anything before `150` (`100`) is too close (`< 145`).
+///   - Anything after `150` (`200`) is even further away (`>= 150`).
+///
+///   So `150` is the only element we have to test against the upper bound
+///   `155`. Since `150 <= 155`, `A` connects (whereas if the first offset
+///   `>= 145` had been `200`, no offset could fall in `145..=155`). Sorting
+///   once and binary-searching once per `A` takes `O((N + M) log M)` total.
+///   When `current_starts` has a single element (all 2-piece chains and the
+///   first step from `tail_match`), we skip sorting and test it directly in
+///   `O(1)`.
+///
+/// # `chain_length` tracking and greedy vs. non-greedy chains
+///
+/// Every unconfirmed match starts with `chain_length == 0`. When a match in
+/// `S_{k-1-d}` (at distance `d` from the tail, with `current_chain_length == d`)
+/// connects to `S_{k-d}`, its `chain_length` is raised to `d + 1`.
+///
+/// * Non-greedy chains leave `chain_length` intact after verification. On a
+///   subsequent tail match, any previously used match already has
+///   `chain_length == d + 1 > d` and is skipped, keeping the shortest
+///   (earliest-ending) match for each head offset.
+/// * Greedy chains must allow later tail matches to re-traverse the chain
+///   and extend existing matches. Once the head is reached, `chain_length` is
+///   reset to `0` across all sub-patterns in the chain in a single pass at the
+///   end (rather than once per confirmed head).
+///
+/// # Timeouts
+///
+/// The scan deadline is checked at each level and periodically inside the
+/// per-match loops. If the deadline expires mid-verification, this function
+/// returns early; [`ScanContext::ac_search_loop`] checks the deadline again
+/// after the search loop so a partial update is never returned as `Ok`.
 fn verify_chain_of_matches(
     tracker: &mut MatchTracker,
     wasm_state: &mut WasmState,
@@ -1552,93 +1653,227 @@ fn verify_chain_of_matches(
     tail_sub_pattern_id: SubPatternId,
     tail_match: Match,
 ) {
-    let mut queue = VecDeque::new();
+    // Sub-pattern currently being stepped back from (starts at `S_{k-1}`).
+    let mut current_id = tail_sub_pattern_id;
 
-    queue.push_back((
-        tail_sub_pattern_id,
-        UnconfirmedMatch { range: tail_match.range.clone(), chain_length: 1 },
-    ));
+    // Start offsets of matches at `current_id` known to reach `tail_match`.
+    // Stack-allocated (`SmallVec`) so common chains with <= 8 matches per
+    // level avoid heap allocation altogether.
+    let mut current_starts: SmallVec<[usize; 8]> =
+        SmallVec::from_slice(&[tail_match.range.start]);
 
+    // Scratch buffer collecting the start offsets of matches at the previous
+    // level (`chained_to`) that connect to `current_starts`; swapped into
+    // `current_starts` at the end of each iteration.
+    let mut next_starts: SmallVec<[usize; 8]> = SmallVec::new();
+
+    // Distance in hops from `tail_sub_pattern_id` to `current_id`, starting at
+    // 1 for `S_{k-1}` itself. Matches at `chained_to` are eligible iff their
+    // `chain_length <= current_chain_length`, and are promoted to
+    // `current_chain_length + 1` once linked.
+    let mut current_chain_length = 1usize;
+
+    // Copy the deadline out of `tracker` so it can be checked while holding a
+    // mutable borrow on `tracker.unconfirmed_matches`.
+    let deadline = tracker.deadline;
+
+    // Set to `Some(S_{k-2})` when the tail is greedy, identifying the start of
+    // the chain whose `chain_length` values must be reset if a head is reached.
     let mut tail_chained_to: Option<SubPatternId> = None;
 
-    while let Some((id, current_match)) = queue.pop_front() {
-        match &tracker.compiled_rules.get_sub_pattern(id).1 {
-            SubPattern::LiteralChainHead { flags, .. }
-            | SubPattern::RegexpChainHead { flags, .. } => {
-                track_match(
-                    tracker,
-                    wasm_state,
-                    pattern_id,
-                    Match::new(
-                        current_match.range.start..tail_match.range.end,
-                    ),
-                    flags.contains(SubPatternFlags::GreedyRegexp),
-                );
+    // Becomes `true` if at least one match in `S_0` completes the chain.
+    let mut head_reached = false;
 
-                let mut next_pattern_id = tail_chained_to;
+    loop {
+        if HEARTBEAT_COUNTER.load(Ordering::Relaxed) >= deadline {
+            return;
+        }
 
-                while let Some(id) = next_pattern_id {
-                    if let Some(unconfirmed_matches) =
-                        tracker.unconfirmed_matches.get_mut(&id)
-                    {
-                        unconfirmed_matches
-                            .iter_mut()
-                            .for_each(|m| m.chain_length = 0);
-                    }
-                    let (_, sub_pattern) =
-                        tracker.compiled_rules.get_sub_pattern(id);
-                    next_pattern_id = sub_pattern.chained_to();
-                }
-            }
+        // Look up the predecessor sub-pattern (`chained_to`) and allowed gap
+        // between `chained_to` and `current_id`.
+        let (chained_to, gap) = match &tracker
+            .compiled_rules
+            .get_sub_pattern(current_id)
+            .1
+        {
             SubPattern::LiteralChainTail {
                 chained_to, gap, flags, ..
             }
             | SubPattern::RegexpChainTail { chained_to, gap, flags, .. } => {
-                let unconfirmed_matches =
-                    match tracker.unconfirmed_matches.get_mut(chained_to) {
-                        Some(m) => m,
-                        None => continue,
-                    };
-
-                for m in unconfirmed_matches {
-                    // Compute the byte distance between the end of the previous
-                    // sub-pattern match (`m`) and the start of `current_match`.
-                    // Using `checked_sub` both ignores overlapping/later matches
-                    // (`current_match.range.start < m.range.end`) and avoids
-                    // `m.range.end + gap` overflowing `usize` on large jumps.
-                    if let Some(actual_gap) =
-                        current_match.range.start.checked_sub(m.range.end)
-                        && gap.contains(actual_gap)
-                        && m.chain_length <= current_match.chain_length
-                    {
-                        m.chain_length = current_match.chain_length + 1;
-                        queue.push_back((*chained_to, m.clone()))
-                    }
-                }
-
                 if flags.contains(SubPatternFlags::LastInChain)
                     && flags.contains(SubPatternFlags::GreedyRegexp)
                 {
                     tail_chained_to = Some(*chained_to);
                 }
+                (*chained_to, gap)
             }
             _ => unreachable!(),
         };
+
+        // Check whether `chained_to` is the head of the chain (`S_0`). If so,
+        // `head_replace_if_longer` holds `Some(greedy)` for `track_match`;
+        // otherwise `None` indicates an intermediate piece (`S_1 .. S_{k-2}`).
+        let (_, prev_sub_pattern) =
+            tracker.compiled_rules.get_sub_pattern(chained_to);
+
+        let head_replace_if_longer = match prev_sub_pattern {
+            SubPattern::LiteralChainHead { flags, .. }
+            | SubPattern::RegexpChainHead { flags, .. } => {
+                Some(flags.contains(SubPatternFlags::GreedyRegexp))
+            }
+            SubPattern::LiteralChainTail { .. }
+            | SubPattern::RegexpChainTail { .. } => None,
+            _ => unreachable!(),
+        };
+
+        let Some(unconfirmed_matches) =
+            tracker.unconfirmed_matches.get_mut(&chained_to)
+        else {
+            break;
+        };
+
+        // Prepare `current_starts` for fast per-match gap queries across this
+        // level:
+        // - Unbounded gaps only need the largest start offset in
+        //   `current_starts` (if `max_start` cannot satisfy `>= gap_min`, no
+        //   smaller start offset can either).
+        // - Bounded gaps with multiple candidate starts sort and deduplicate
+        //   `current_starts` once so each match can binary-search it.
+        let max_start = match gap {
+            ChainedPatternGap::Unbounded(_) => {
+                debug_assert!(!current_starts.is_empty());
+                current_starts.iter().copied().max().unwrap()
+            }
+            ChainedPatternGap::Bounded(_) => {
+                if current_starts.len() > 1 {
+                    current_starts.sort_unstable();
+                    current_starts.dedup();
+                }
+                0
+            }
+        };
+
+        next_starts.clear();
+
+        for (idx, m) in unconfirmed_matches.iter_mut().enumerate() {
+            // Poll the deadline every 1,024 entries so a huge unconfirmed
+            // match list cannot run past the timeout.
+            if (idx & 0x3ff) == 0
+                && HEARTBEAT_COUNTER.load(Ordering::Relaxed) >= deadline
+            {
+                return;
+            }
+
+            // Skip matches already linked to a chain of at least this depth
+            // (from an earlier tail in a non-greedy chain).
+            if m.chain_length > current_chain_length {
+                continue;
+            }
+
+            // Test whether `m` (ending at `m.range.end`) can connect to at
+            // least one start offset `s` in `current_starts` within `gap`.
+            // All arithmetic is overflow-safe and rejects `s < m.range.end`.
+            let matches_gap = match gap {
+                ChainedPatternGap::Unbounded(_) => max_start
+                    .checked_sub(m.range.end)
+                    .is_some_and(|d| gap.contains(d)),
+                // Single-start fast path (all 2-piece chains and the first hop
+                // from `tail_match`): check the sole offset directly.
+                ChainedPatternGap::Bounded(_) if current_starts.len() == 1 => {
+                    current_starts[0]
+                        .checked_sub(m.range.end)
+                        .is_some_and(|d| gap.contains(d))
+                }
+                ChainedPatternGap::Bounded(range) => {
+                    let gap_min = *range.start() as usize;
+                    let gap_max = *range.end() as usize;
+                    // Find the smallest `s` in sorted `current_starts` with
+                    // `s >= m.range.end + gap_min`. A valid `s` exists in
+                    // `[end + gap_min, end + gap_max]` iff that smallest `s`
+                    // satisfies `s - end <= gap_max` (which cannot underflow
+                    // because `s >= end + gap_min >= end`).
+                    m.range.end.checked_add(gap_min).is_some_and(|lo| {
+                        let pos = current_starts.partition_point(|&s| s < lo);
+                        current_starts
+                            .get(pos)
+                            .is_some_and(|&s| s - m.range.end <= gap_max)
+                    })
+                }
+            };
+
+            if matches_gap {
+                m.chain_length = current_chain_length + 1;
+                next_starts.push(m.range.start);
+            }
+        }
+
+        // If `chained_to` was the head (`S_0`), record a confirmed match for
+        // each matched head offset (collected in `next_starts` above so we
+        // don't borrow `tracker.unconfirmed_matches` while calling
+        // `track_match`) and stop walking.
+        if let Some(replace_if_longer) = head_replace_if_longer {
+            for (idx, start) in next_starts.iter().copied().enumerate() {
+                if (idx & 0x3ff) == 0 && tracker.deadline_reached() {
+                    return;
+                }
+                track_match(
+                    tracker,
+                    wasm_state,
+                    pattern_id,
+                    Match::new(start..tail_match.range.end),
+                    replace_if_longer,
+                );
+                head_reached = true;
+            }
+            break;
+        }
+
+        // No match at `chained_to` connected to `current_starts`, so no path
+        // can reach `S_0`.
+        if next_starts.is_empty() {
+            break;
+        }
+
+        // Advance one level closer to `S_0`, reusing the two buffers.
+        mem::swap(&mut current_starts, &mut next_starts);
+        current_id = chained_to;
+        current_chain_length += 1;
+    }
+
+    if !head_reached {
+        return;
+    }
+
+    // At least one match reached `S_0`. For greedy chains (`tail_chained_to` is
+    // `Some`), reset `chain_length` to 0 across every sub-pattern from
+    // `S_{k-2}` down to `S_0` so a later tail match can re-verify the chain
+    // and extend the recorded matches. Doing this once after the walk finishes
+    // is equivalent to resetting on every confirmed head—because `S_0` is only
+    // processed after all intermediate levels—but avoids O(N^2) resets.
+    let mut next_pattern_id = tail_chained_to;
+    while let Some(id) = next_pattern_id {
+        if let Some(unconfirmed_matches) =
+            tracker.unconfirmed_matches.get_mut(&id)
+        {
+            unconfirmed_matches.iter_mut().for_each(|m| m.chain_length = 0);
+        }
+        let (_, sub_pattern) = tracker.compiled_rules.get_sub_pattern(id);
+        next_pattern_id = sub_pattern.chained_to();
     }
 }
 
 /// When some `atom` belonging to a regexp is found at `match_start`, verify
 /// that the regexp actually matches.
 ///
-/// This function can produce multiple matches, `f` is called for every
-/// match found.
+/// This function can produce multiple matches; `f` is called for every
+/// match found until it returns [`ControlFlow::Break`].
 fn verify_regexp(
     vm: &mut VM,
     scanned_data: &[u8],
     match_start: usize,
     atom: &SubPatternAtom,
     flags: SubPatternFlags,
-    mut f: impl FnMut(Range<usize>),
+    mut f: impl FnMut(Range<usize>) -> ControlFlow<()>,
 ) {
     let mut fwd_match_len = None;
     let (bck_data, fwd_data) = scanned_data.split_at(match_start);
@@ -1669,14 +1904,15 @@ fn verify_regexp(
             let range =
                 match_start - bck_match_len..match_start + fwd_match_len;
             if verify_full_word(scanned_data, &range, flags, None) {
-                f(range);
+                f(range)
+            } else {
+                ControlFlow::Continue(())
             }
-            ControlFlow::Continue(())
         });
     } else {
         let range = match_start..match_start + fwd_match_len;
         if verify_full_word(scanned_data, &range, flags, None) {
-            f(range);
+            let _ = f(range);
         }
     }
 }
@@ -2348,8 +2584,8 @@ impl<'r> PinnedScanContext<'r> {
                 block_matches: None,
                 compiled_rules: rules,
                 fast_scan: false,
+                deadline: 0,
             },
-            deadline: 0,
             vm: VM::new(rules.re_code()),
             custom_base64_engine_cache: Vec::new(),
             #[cfg(feature = "rules-profiling")]

@@ -1482,6 +1482,41 @@ fn test_host_calls_scan_timeout() {
     assert_eq!(err.to_string(), "timeout");
 }
 
+#[test]
+fn test_chained_pattern_scan_timeout() {
+    use std::time::{Duration, Instant};
+
+    // The greedy regexp splits into `abcd` chained to `\w+ijkl`. The single
+    // `ijkl` atom at the end of the buffer produces 4,000 backward tail
+    // matches (one per preceding `z`), each invoking `verify_chain_of_matches`
+    // over 400,000 unconfirmed heads inside one atom-match callback. The scan
+    // timeout must still be honored promptly.
+    let rules = crate::compile(
+        r#"
+        rule test {
+            strings:
+                $a = /abcd.*\w+ijkl/s
+            condition:
+                $a
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut scanner = Scanner::new(&rules);
+    scanner.set_timeout(Duration::from_secs(1));
+
+    let mut data = b"abcd".repeat(400_000);
+    data.extend(vec![b'z'; 4_000]);
+    data.extend(b"ijkl");
+
+    let start = Instant::now();
+    let err = scanner.scan(&data).unwrap_err();
+
+    assert_eq!(err.to_string(), "timeout");
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
 #[cfg(feature = "test_proto2-module")]
 #[test]
 fn runtime_string_from_large_slice() {
