@@ -594,6 +594,7 @@ impl<'a> PE<'a> {
 
     const MAX_PE_SECTIONS: usize = 96;
     const MAX_PE_IMPORTS: usize = 16384;
+    const MAX_PE_IMPORT_THUNKS: usize = 65536;
     const MAX_PE_EXPORTS: usize = 16384;
     const MAX_PE_RESOURCES: usize = 65536;
     const MAX_PE_RESOURCE_DIR_ENTRIES: usize = 1 << 18;
@@ -1915,6 +1916,15 @@ impl<'a> PE<'a> {
 
         let mut num_imported_funcs = 0;
 
+        // Import descriptors can point to any thunk table, including tables
+        // already used by or overlapping with other descriptors, and thunks
+        // that don't produce a valid function are not counted in
+        // `num_imported_funcs`. Without a cumulative cap on examined thunks, a
+        // small crafted import directory could force the parser to process
+        // `MAX_PE_IMPORTS` thunks for each of `MAX_PE_IMPORTS` descriptors.
+        // Bound the total number of thunks examined across all descriptors.
+        let mut remaining_thunks = Self::MAX_PE_IMPORT_THUNKS;
+
         for mut descriptor in import_descriptors.take(Self::MAX_PE_IMPORTS) {
             // If the values in the descriptor are virtual addresses, convert
             // them to relative virtual addresses (RVAs) by subtracting the
@@ -1970,9 +1980,11 @@ impl<'a> PE<'a> {
                 None => continue,
             };
 
+            let max_thunks = min(Self::MAX_PE_IMPORTS, remaining_thunks);
+
             let estimated_funcs = min(
                 thunks_slice.len() / if is_32_bits { 4 } else { 8 },
-                Self::MAX_PE_IMPORTS,
+                max_thunks,
             );
 
             // Parse the thunks, which are an array of 64-bits or 32-bits
@@ -1985,9 +1997,9 @@ impl<'a> PE<'a> {
 
             let mut funcs = Vec::with_capacity(estimated_funcs);
 
-            for (i, mut thunk) in
-                &mut thunks.take(Self::MAX_PE_IMPORTS).enumerate()
-            {
+            for (i, mut thunk) in &mut thunks.take(max_thunks).enumerate() {
+                remaining_thunks -= 1;
+
                 // If the most significant bit is set, this is an import by
                 // ordinal. The most significant bit depends on whether this
                 // is a 64-bits PE.
@@ -2040,7 +2052,9 @@ impl<'a> PE<'a> {
                 imported_funcs.push((dll_name, funcs));
             }
 
-            if num_imported_funcs >= Self::MAX_PE_IMPORTS {
+            if num_imported_funcs >= Self::MAX_PE_IMPORTS
+                || remaining_thunks == 0
+            {
                 break;
             }
         }
