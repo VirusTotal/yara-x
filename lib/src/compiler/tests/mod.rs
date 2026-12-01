@@ -1849,6 +1849,97 @@ fn test_include_outside_include_dir() {
 }
 
 #[test]
+fn test_include_existence_outside_include_dir() {
+    let abs_existing = std::path::Path::new(
+        "src/compiler/tests/testdata/includes/included_ok.yar",
+    )
+    .canonicalize()
+    .unwrap();
+    let abs_missing = abs_existing.with_file_name("non_existing.yar");
+    let long_name = "a".repeat(300);
+
+    // Resolution errors outside the include directory (such as ENOTDIR when
+    // treating a file as a directory, or ENAMETOOLONG inside an existing
+    // directory) must all report E043 instead of leaking existence via E042.
+    let probes = [
+        "../included_ok.yar/x".to_string(),
+        "../non_existing.yar/x".to_string(),
+        format!("{}/x", abs_existing.to_str().unwrap().replace('\\', "/")),
+        format!("{}/x", abs_missing.to_str().unwrap().replace('\\', "/")),
+        format!("../b/{long_name}"),
+        format!("../non_existing/{long_name}"),
+    ];
+
+    for path in &probes {
+        let mut compiler = Compiler::new();
+        let err = compiler
+            .add_include_dir("src/compiler/tests/testdata/includes/a")
+            .add_source(format!(r#"include "{path}""#).as_str())
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("error[E043]: include file not found"));
+        assert!(err.contains(&format!(
+            "`{path}` not found in any of the include directories"
+        )));
+    }
+
+    // `..` components that stay inside an include directory, or climb strictly
+    // through ancestors back into an include directory, remain allowed.
+    for path in [
+        "a/../b/../included_ok.yar",
+        "a/../../includes/included_ok.yar",
+        "a/../../includes/b/../included_ok.yar",
+    ] {
+        let mut compiler = Compiler::new();
+        compiler
+            .add_include_dir("src/compiler/tests/testdata/includes")
+            .add_source(format!(r#"include "{path}""#).as_str())
+            .unwrap();
+    }
+
+    // Traversing from one include directory into a sibling include directory
+    // (`a/a.yar` includes `../b/b.yar`) still works; it only stops when `b.yar`
+    // tries to include `../included_ok.yar`, which is outside both roots.
+    let mut compiler = Compiler::new();
+    let err = compiler
+        .add_include_dir("src/compiler/tests/testdata/includes/a")
+        .add_include_dir("src/compiler/tests/testdata/includes/b")
+        .add_source(r#"include "a.yar""#)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("error[E043]: include file not found"));
+    assert!(err.contains(
+        "`../included_ok.yar` not found in any of the include directories"
+    ));
+
+    // Descending into a directory outside every include root (`includes/b`)
+    // and returning with `..` must fail with E043 whether or not `includes/b`
+    // exists, even when ending at the include directory itself (which would
+    // otherwise produce E042 "included file is not a regular file"). On Windows
+    // `..` is collapsed lexically without checking the filesystem.
+    #[cfg(unix)]
+    for path in [
+        "../b/../a/a.yar",
+        "../non_existing/../a/a.yar",
+        "../b/../a",
+        "../non_existing/../a",
+    ] {
+        let mut compiler = Compiler::new();
+        let err = compiler
+            .add_include_dir("src/compiler/tests/testdata/includes/a")
+            .add_source(format!(r#"include "{path}""#).as_str())
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("error[E043]: include file not found"));
+        assert!(err.contains(&format!(
+            "`{path}` not found in any of the include directories"
+        )));
+    }
+}
+
+#[test]
 fn test_include_non_regular_file() {
     let mut compiler = Compiler::new();
     let err = compiler

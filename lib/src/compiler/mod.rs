@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 #[cfg(feature = "logging")]
 use std::time::Instant;
@@ -1408,6 +1408,11 @@ impl Compiler<'_> {
     /// containing `..` from reading files outside the allowed directories. In
     /// all cases, the included file must be a regular file, which prevents
     /// reading from devices like `/dev/zero` or named pipes.
+    ///
+    /// A path that can't be resolved, or that escapes the allowed directories
+    /// (including transiently via `..`), is always reported as not found so
+    /// `include` diagnostics don't reveal whether files or directories exist
+    /// outside the allowed directories.
     fn read_included_file(
         &mut self,
         include: &Include,
@@ -1425,13 +1430,51 @@ impl Compiler<'_> {
                 cwd.clone().into_iter().collect()
             };
 
+        // Resolves `..` components and symbolic links and ensures the result
+        // stays inside one of the include roots. Any resolution error (such as
+        // `ENOTDIR`, `EACCES`, `ELOOP`, or `ENAMETOOLONG`) is converted to
+        // `NotFound` so paths outside the roots produce the same diagnostic
+        // whether they exist or not.
+        let resolve = |path: &Path| -> Result<PathBuf, io::Error> {
+            path.canonicalize()
+                .ok()
+                .filter(|path| {
+                    include_roots.iter().any(|root| path.starts_with(root))
+                })
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        };
+
         let read_file =
             |path: PathBuf| -> Result<(Vec<u8>, PathBuf), io::Error> {
-                let mut path = path.canonicalize()?;
+                // Make the path absolute so every prefix can be resolved on
+                // its own.
+                let path = match &cwd {
+                    Some(cwd) => cwd.join(path),
+                    None => path,
+                };
 
-                if !include_roots.iter().any(|root| path.starts_with(root)) {
-                    return Err(io::Error::from(io::ErrorKind::NotFound));
+                // Only follow `..` when the preceding directory resolves inside
+                // an include root, or when continuing an immediate run of `..`
+                // (walking strictly upward from an in-root directory only
+                // crosses ancestors known to exist). Otherwise a path like
+                // `../priv/../rules/ok.yar` would succeed or fail depending on
+                // whether `priv` exists outside the roots. Replacing `prefix`
+                // with its resolved path keeps the walk linear.
+                let mut prefix = PathBuf::new();
+                let mut prev_was_parent = false;
+                for component in path.components() {
+                    if component == Component::ParentDir {
+                        if !prev_was_parent {
+                            prefix = resolve(&prefix)?;
+                        }
+                        prev_was_parent = true;
+                    } else {
+                        prev_was_parent = false;
+                    }
+                    prefix.push(component);
                 }
+
+                let mut path = resolve(&path)?;
 
                 if !fs::metadata(&path)?.is_file() {
                     return Err(io::Error::new(
