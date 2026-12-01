@@ -118,6 +118,10 @@ pub struct Dotnet<'a> {
     resources: Vec<Resource<'a>>,
     /// NestedClass table.
     nested_classes: Vec<NestedClass>,
+    /// Lazily populated index mapping each row in the `TypeDef` table to the
+    /// index of its enclosing type from the first non-self-referential row in
+    /// `nested_classes`.
+    enclosing_classes: OnceCell<Vec<Option<usize>>>,
     /// GenericParam table.
     generic_params: Vec<GenericParam<'a>>,
     /// Param table.
@@ -1135,8 +1139,7 @@ impl<'a> Dotnet<'a> {
         let first_type_def =
             self.type_defs.get(type_def_idx).ok_or(Error::InvalidType)?;
         if !first_type_def.is_nested() {
-            let name =
-                first_type_def.plain_name().ok_or(Error::InvalidType)?;
+            let name = first_type_def.plain_name.ok_or(Error::InvalidType)?;
             if let Some(namespace) = first_type_def.namespace {
                 output.reserve(
                     namespace
@@ -1166,7 +1169,7 @@ impl<'a> Dotnet<'a> {
                 return Err(Error::RecursionLimit);
             }
 
-            parts[len] = type_def.plain_name().ok_or(Error::InvalidType)?;
+            parts[len] = type_def.plain_name.ok_or(Error::InvalidType)?;
             len += 1;
 
             if let Some(namespace) = type_def.namespace {
@@ -1185,13 +1188,7 @@ impl<'a> Dotnet<'a> {
             // types can not be nested inside themselves, but we need to check
             // for that case because this can happen in corrupted files.
             if type_def.is_nested() {
-                next_idx = self
-                    .nested_classes
-                    .iter()
-                    .find(|c| {
-                        c.nested_class == idx && c.enclosing_class != idx
-                    })
-                    .map(|c| c.enclosing_class);
+                next_idx = self.enclosing_class(idx);
             }
         }
 
@@ -1215,6 +1212,32 @@ impl<'a> Dotnet<'a> {
         Ok(())
     }
 
+    /// Returns the index of the type that encloses `type_def_idx`, according
+    /// to the first non-self-referential row for it in the `NestedClass`
+    /// table.
+    ///
+    /// Lazily indexes `nested_classes` once per file so nested type mentions
+    /// in signatures run in `O(1)` instead of scanning `nested_classes`
+    /// linearly on every mention.
+    fn enclosing_class(&self, type_def_idx: usize) -> Option<usize> {
+        if self.nested_classes.is_empty() {
+            return None;
+        }
+        let enclosing_classes = self.enclosing_classes.get_or_init(|| {
+            let mut enclosing_classes = vec![None; self.type_defs.len()];
+            for c in &self.nested_classes {
+                if c.enclosing_class != c.nested_class
+                    && let Some(entry) =
+                        enclosing_classes.get_mut(c.nested_class)
+                {
+                    entry.get_or_insert(c.enclosing_class);
+                }
+            }
+            enclosing_classes
+        });
+        enclosing_classes.get(type_def_idx).copied().flatten()
+    }
+
     fn type_full_name(&self, type_def_idx: usize) -> Option<String> {
         let mut output = BoundedString::new(Self::MAX_TYPE_NAME_LEN);
         self.write_type_full_name(type_def_idx, &mut output).ok()?;
@@ -1235,7 +1258,7 @@ impl<'a> Dotnet<'a> {
             Table::TypeDef => self.write_type_full_name(index.index, output),
             Table::TypeRef => {
                 let t = self.get_type_ref(index).ok_or(Error::InvalidType)?;
-                let name = t.plain_name().ok_or(Error::InvalidType)?;
+                let name = t.plain_name.ok_or(Error::InvalidType)?;
                 if let Some(namespace) = t.namespace {
                     output.reserve(
                         namespace
@@ -1719,6 +1742,7 @@ impl<'a> Dotnet<'a> {
             ),
             |(_resolution_scope, type_name, type_namespace)| TypeRef {
                 name: type_name,
+                plain_name: type_name.map(plain_type_name),
                 namespace: type_namespace,
             },
         )
@@ -1747,9 +1771,11 @@ impl<'a> Dotnet<'a> {
                 self.table_index(Table::MethodDef),
             ),
             |(flags, name, namespace, extends, _field_list, method_list)| {
+                let name = name.filter(|&v| !v.is_empty());
                 TypeDef {
                     flags,
-                    name: name.filter(|&v| !v.is_empty()),
+                    name,
+                    plain_name: name.map(plain_type_name),
                     // The namespace can be an empty string (""),
                     namespace: namespace.filter(|&v| !v.is_empty()),
                     method_list,
@@ -2622,29 +2648,34 @@ impl CodedIndex {
     }
 }
 
+/// Returns the name of a type without its generic arity suffix.
+///
+/// If the type is generic, the name includes a backtick (`` ` ``) followed by
+/// the number of generic arguments. This function strips the last backtick and
+/// everything after it.
+///
+/// Computed once per `TypeRef`/`TypeDef` row while parsing metadata tables so
+/// repeated signature mentions do not re-scan arbitrarily long discarded
+/// suffixes.
+fn plain_type_name(name: &str) -> &str {
+    name.rsplit_once('`').map_or(name, |(prefix, _)| prefix)
+}
+
 #[derive(Debug)]
 struct TypeRef<'a> {
     name: Option<&'a str>,
+    /// The type's name without its generic arity suffix. See
+    /// [`plain_type_name`].
+    plain_name: Option<&'a str>,
     namespace: Option<&'a str>,
-}
-
-impl<'a> TypeRef<'a> {
-    /// Returns the name of the type.
-    ///
-    /// If the type is generic, the name will include a tick (`) followed with
-    /// the number of generic arguments. This functions ignores the tick and
-    /// everything that follows.
-    pub fn plain_name(&self) -> Option<&'a str> {
-        self.name
-            .and_then(|name| name.rsplit_once('`'))
-            .map(|(prefix, _)| prefix)
-            .or(self.name)
-    }
 }
 
 struct TypeDef<'a> {
     flags: u32,
     name: Option<&'a str>,
+    /// The type's name without its generic arity suffix. See
+    /// [`plain_type_name`].
+    plain_name: Option<&'a str>,
     namespace: Option<&'a str>,
     extends: CodedIndex,
     /// An index into the MethodDef table; it marks the first of a contiguous
@@ -2653,20 +2684,6 @@ struct TypeDef<'a> {
     ///  * the next run of Methods, found by inspecting the method_list of the
     ///    types that comes after this one in the TypeDef table.
     method_list: usize,
-}
-
-impl<'a> TypeDef<'a> {
-    /// Returns the name of the type.
-    ///
-    /// If the type is generic, the name will include a tick (`) followed with
-    /// the number of generic arguments. This functions ignores the tick and
-    /// everything that follows.
-    pub fn plain_name(&self) -> Option<&'a str> {
-        self.name
-            .and_then(|name| name.rsplit_once('`'))
-            .map(|(prefix, _)| prefix)
-            .or(self.name)
-    }
 }
 
 struct InterfaceImpl {
@@ -3404,6 +3421,121 @@ mod test {
     }
 
     #[test]
+    fn type_rows_store_plain_name() {
+        // "List`1" is at offset 1, "Outer`1`2" at 8, "`1" at 18, and "Plain"
+        // at 21.
+        let strings = b"\0List`1\0Outer`1`2\0`1\0Plain\0";
+        let dotnet = Dotnet {
+            data: strings,
+            stream_headers: vec![StreamHeader {
+                offset: 0,
+                size: strings.len() as u32,
+                name: b"#Strings",
+            }],
+            strings_stream: Some(0),
+            num_rows: vec![0; 64],
+            ..Default::default()
+        };
+
+        let type_ref = |row: &'static [u8]| {
+            dotnet.parse_type_ref_row().parse(row).unwrap().1
+        };
+
+        // Row layout: resolution scope (2), name (2), namespace (2).
+        let t = type_ref(&[0, 0, 1, 0, 0, 0]);
+        assert_eq!(t.name, Some("List`1"));
+        assert_eq!(t.plain_name, Some("List"));
+        assert_eq!(type_ref(&[0, 0, 8, 0, 0, 0]).plain_name, Some("Outer`1"));
+        assert_eq!(type_ref(&[0, 0, 18, 0, 0, 0]).plain_name, Some(""));
+        assert_eq!(type_ref(&[0, 0, 21, 0, 0, 0]).plain_name, Some("Plain"));
+        assert_eq!(type_ref(&[0, 0, 0, 0, 0, 0]).plain_name, Some(""));
+        assert_eq!(type_ref(&[0, 0, 99, 0, 0, 0]).plain_name, None);
+
+        let type_def = |row: &'static [u8]| {
+            dotnet.parse_type_def_row().parse(row).unwrap().1
+        };
+
+        // Row layout: flags (4), name (2), namespace (2), extends (2),
+        // field_list (2), method_list (2).
+        let t = type_def(&[1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(t.name, Some("List`1"));
+        assert_eq!(t.plain_name, Some("List"));
+        assert_eq!(
+            type_def(&[1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]).plain_name,
+            Some("Outer`1")
+        );
+        assert_eq!(
+            type_def(&[1, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0]).plain_name,
+            Some("")
+        );
+        assert_eq!(
+            type_def(&[1, 0, 0, 0, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0]).plain_name,
+            Some("Plain")
+        );
+        // Empty TypeDef names are filtered to None.
+        assert_eq!(
+            type_def(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).plain_name,
+            None
+        );
+    }
+
+    #[test]
+    fn enclosing_class_lookup() {
+        let make_type = |flags, name, namespace| TypeDef {
+            flags,
+            name: Some(name),
+            plain_name: Some(plain_type_name(name)),
+            namespace,
+            extends: CodedIndex { table: Table::TypeDef, index: 0 },
+            method_list: 0,
+        };
+
+        // Empty NestedClass table returns None without initializing the index.
+        let empty = Dotnet {
+            type_defs: vec![make_type(0x2, "Orphan", None)], // NestedPublic
+            ..Default::default()
+        };
+        assert_eq!(empty.enclosing_class(0), None);
+        assert!(empty.enclosing_classes.get().is_none());
+
+        // Nested hierarchy with self-loop, duplicate entries, and out-of-bounds
+        // nested_class row: first non-self-referential row must win.
+        let mut nested_classes = vec![
+            NestedClass { nested_class: 999, enclosing_class: 0 },
+            NestedClass { nested_class: 1, enclosing_class: 1 }, // self-loop
+            NestedClass { nested_class: 1, enclosing_class: 0 }, // winner
+            NestedClass { nested_class: 1, enclosing_class: 2 }, // duplicate
+            NestedClass { nested_class: 2, enclosing_class: 1 },
+        ];
+        // Pad with filler rows for an unrelated index to verify fast lookup.
+        nested_classes.resize_with(Dotnet::MAX_ROWS_PER_TABLE, || {
+            NestedClass { nested_class: 0, enclosing_class: 0 }
+        });
+
+        let dotnet = Dotnet {
+            type_defs: vec![
+                make_type(0x1, "Outer`1", Some("Ns")), // Public
+                make_type(0x2, "Mid`2", None),         // NestedPublic
+                make_type(0x2, "Inner", None),         // NestedPublic
+                make_type(0x2, "Unlinked", None),      // NestedPublic
+            ],
+            nested_classes,
+            ..Default::default()
+        };
+
+        assert_eq!(dotnet.enclosing_class(0), None);
+        assert_eq!(dotnet.enclosing_class(1), Some(0));
+        assert_eq!(dotnet.enclosing_class(2), Some(1));
+        assert_eq!(dotnet.enclosing_class(3), None);
+        assert_eq!(dotnet.enclosing_class(999), None);
+        assert_eq!(
+            dotnet.type_full_name(2).as_deref(),
+            Some("Ns.Outer.Mid.Inner")
+        );
+        assert_eq!(dotnet.type_full_name(3).as_deref(), Some("Unlinked"));
+    }
+
+    #[test]
     fn oversized_strings_do_not_bypass_cap_or_deplete_budget() {
         let huge = "A".repeat(Dotnet::MAX_TYPE_NAME_LEN + 1);
         let dotnet = Dotnet {
@@ -3411,6 +3543,7 @@ mod test {
                 TypeDef {
                     flags: 0x1, // Public, non-nested
                     name: Some(&huge),
+                    plain_name: Some(&huge),
                     namespace: Some("Ns"),
                     extends: CodedIndex { table: Table::TypeDef, index: 0 },
                     method_list: 0,
@@ -3418,6 +3551,7 @@ mod test {
                 TypeDef {
                     flags: 0x1,
                     name: Some("ValidClass"),
+                    plain_name: Some("ValidClass"),
                     namespace: Some("Ns"),
                     extends: CodedIndex { table: Table::TypeRef, index: 0 },
                     method_list: 0,
@@ -3425,6 +3559,7 @@ mod test {
             ],
             type_refs: vec![TypeRef {
                 name: Some(&huge),
+                plain_name: Some(&huge),
                 namespace: Some("Ns"),
             }],
             ..Default::default()
@@ -3459,6 +3594,7 @@ mod test {
             type_defs: vec![TypeDef {
                 flags: 0x1,
                 name: Some("C"),
+                plain_name: Some("C"),
                 namespace: None,
                 extends: CodedIndex { table: Table::TypeDef, index: 1 },
                 method_list: 0,
@@ -3533,6 +3669,7 @@ mod test {
             type_defs: vec![TypeDef {
                 flags: 0x1,
                 name: Some("Amplifier"),
+                plain_name: Some("Amplifier"),
                 namespace: None,
                 extends: CodedIndex { table: Table::TypeDef, index: 1 },
                 method_list: 0,
