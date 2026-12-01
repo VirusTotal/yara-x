@@ -302,7 +302,7 @@ impl<'a> AuthenticodeParser<'a> {
                         &mut certificates,
                         &mut countersignatures,
                         &mut remaining_countersigs,
-                    )?;
+                    );
                 }
                 rfc5911::ID_COUNTERSIGNATURE => {
                     self.parse_pkcs9_countersignature_attr(
@@ -311,7 +311,7 @@ impl<'a> AuthenticodeParser<'a> {
                         &mut certificates,
                         &mut countersignatures,
                         &mut remaining_countersigs,
-                    )?;
+                    );
                 }
                 _ => {}
             }
@@ -447,7 +447,7 @@ impl<'a> AuthenticodeParser<'a> {
         certificates: &mut Vec<Certificate<'a>>,
         countersignatures: &mut Vec<AuthenticodeCountersign<'a>>,
         remaining_countersigs: &mut usize,
-    ) -> Result<(), ParseError> {
+    ) {
         for value in &attr.attr_values {
             if *remaining_countersigs == 0 {
                 break;
@@ -474,8 +474,14 @@ impl<'a> AuthenticodeParser<'a> {
                 None => continue,
             };
 
-            let mut countersignature =
-                Self::pkcs9_countersignature(cs_si, certificates.len())?;
+            // Countersignatures are unsigned attributes, so anyone can append
+            // a bogus one without invalidating the signature. Skip entries
+            // that can't be parsed instead of discarding the signature itself.
+            let Some(mut countersignature) =
+                Self::pkcs9_countersignature(cs_si, certificates.len())
+            else {
+                continue;
+            };
 
             let tst =
                 match TstInfo::from_ber(sd.content_info.content.as_bytes()) {
@@ -486,12 +492,11 @@ impl<'a> AuthenticodeParser<'a> {
             countersignature.digest_alg = oid_to_str(tst.hash_algorithm.oid());
             countersignature.digest = tst.hashed_message;
 
-            let cs_si_digest = match cs_si
+            let Some(cs_si_digest) = cs_si
                 .get_signed_attr(&rfc5911::ID_MESSAGE_DIGEST)
                 .map(|value| value.data.as_bytes())
-            {
-                Some(md) => md,
-                None => return Err(ParseError::MissingAuthenticodeDigest),
+            else {
+                continue;
             };
 
             countersignature.verified = signature_digests
@@ -509,8 +514,6 @@ impl<'a> AuthenticodeParser<'a> {
 
             countersignatures.push(countersignature);
         }
-
-        Ok(())
     }
 
     fn parse_pkcs9_countersignature_attr(
@@ -520,7 +523,7 @@ impl<'a> AuthenticodeParser<'a> {
         certificates: &mut Vec<Certificate<'a>>,
         countersignatures: &mut Vec<AuthenticodeCountersign<'a>>,
         remaining_countersigs: &mut usize,
-    ) -> Result<(), ParseError> {
+    ) {
         for value in &attr.attr_values {
             if *remaining_countersigs == 0 {
                 break;
@@ -528,8 +531,13 @@ impl<'a> AuthenticodeParser<'a> {
             *remaining_countersigs -= 1;
 
             if let Ok(cs_si) = value.try_into() {
-                let mut countersignature =
-                    Self::pkcs9_countersignature(&cs_si, certificates.len())?;
+                // Skip countersignatures that can't be parsed; see
+                // `parse_ms_countersignature_attr`.
+                let Some(mut countersignature) =
+                    Self::pkcs9_countersignature(&cs_si, certificates.len())
+                else {
+                    continue;
+                };
 
                 countersignature.verified = signature_digests
                     .verify(&cs_si.digest_algorithm, countersignature.digest)
@@ -542,14 +550,12 @@ impl<'a> AuthenticodeParser<'a> {
                 countersignatures.push(countersignature);
             }
         }
-
-        Ok(())
     }
 
     fn pkcs9_countersignature(
         si: &SignerInfo<'a>,
         num_certificates: usize,
-    ) -> Result<AuthenticodeCountersign<'a>, ParseError> {
+    ) -> Option<AuthenticodeCountersign<'a>> {
         let mut digest = None;
         let mut signing_time = None;
 
@@ -570,12 +576,9 @@ impl<'a> AuthenticodeParser<'a> {
             }
         }
 
-        let digest = match digest {
-            Some(digest) => digest,
-            None => return Err(ParseError::MissingAuthenticodeDigest),
-        };
+        let digest = digest?;
 
-        Ok(AuthenticodeCountersign {
+        Some(AuthenticodeCountersign {
             issuer: si.issuer.clone(),
             serial_number: si.serial_number.clone(),
             num_certificates,
