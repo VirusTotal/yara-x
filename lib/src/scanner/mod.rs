@@ -740,6 +740,12 @@ impl<'r> Scanner<'r> {
                 .add_field(module_name, TypeValue::Struct(module_struct));
         }
 
+        // Hand any state stored by module `main` functions to `ScanContext` so
+        // exported functions can access it while evaluating conditions.
+        if !mod_ctx.module_state.is_empty() {
+            *ctx.module_state.get_mut() = mod_ctx.module_state;
+        }
+
         // The user provided module outputs are not needed anymore. Let's
         // clear any remaining entry in the hash map (which can happen if
         // the user has set outputs for modules that are not even imported

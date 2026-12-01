@@ -846,4 +846,67 @@ mod tests {
         );
         assert!(matches.next().is_none());
     }
+
+    #[cfg(feature = "hash-module")]
+    #[test]
+    fn block_scanner_memoized_module_functions() {
+        let rules = compile(
+            r#"
+            import "hash"
+            rule test {
+                condition:
+                    hash.md5(0, 4) == "098890dde069e9abad63f19a0d9e1f32"
+            }"#,
+        )
+        .unwrap();
+
+        // Start a block scan before an interleaved standard scan on the same
+        // thread populates `hash.md5`'s cache with the MD5 of "AAAA".
+        let mut block_scanner = Scanner::new(&rules);
+        block_scanner.scan(0, b"BBBB").unwrap();
+
+        let mut scanner = crate::Scanner::new(&rules);
+        let results = scanner.scan(b"AAAA").unwrap();
+        assert_eq!(results.matching_rules().len(), 1);
+
+        // In block scanning mode `hash.md5` is undefined and must not observe
+        // the hash memoized by the other scan.
+        let results = block_scanner.finish().unwrap();
+        assert_eq!(results.matching_rules().len(), 0);
+    }
+
+    #[cfg(feature = "cuckoo-module")]
+    #[test]
+    fn block_scanner_cuckoo_report() {
+        let rules = compile(
+            r#"
+            import "cuckoo"
+            rule test {
+                condition:
+                    cuckoo.network.dns_lookup(/example/) > 0
+            }"#,
+        )
+        .unwrap();
+
+        let report =
+            br#"{"network": {"domains": [{"domain": "example.com"}]}}"#;
+
+        let mut block_scanner = Scanner::new(&rules);
+        block_scanner.scan(0, b"").unwrap();
+
+        let mut scanner = crate::Scanner::new(&rules);
+        let results = scanner
+            .scan_with_options(
+                b"",
+                crate::ScanOptions::default()
+                    .set_module_metadata("cuckoo", report),
+            )
+            .unwrap();
+        assert_eq!(results.matching_rules().len(), 1);
+
+        // The Cuckoo report parsed for the standard scan must not leak into
+        // the block scan.
+        let results = block_scanner.finish().unwrap();
+        assert_eq!(results.matching_rules().len(), 0);
+    }
 }

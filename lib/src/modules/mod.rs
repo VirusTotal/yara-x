@@ -1,3 +1,5 @@
+use std::any::{Any, TypeId};
+
 use protobuf::MessageDyn;
 use protobuf::reflect::MessageDescriptor;
 use rustc_hash::FxHashMap;
@@ -37,6 +39,45 @@ pub enum ModuleError {
     },
 }
 
+/// Per-scan state owned by the scanner for module-private data such as
+/// memoized function results and parsed module metadata.
+///
+/// Each module defines its own state type `T`, initialized with `T::default()`
+/// on first access. The scanner clears [`ModuleState`] at the start of every
+/// scan so cached data never leaks across files or scanners, even when a
+/// module's `main` function is skipped (e.g. `Scanner::set_module_output` or
+/// `blocks::Scanner`).
+///
+/// State types require `Send + Sync` so the public [`ModuleContext`] retains
+/// those auto traits.
+#[derive(Default)]
+pub(crate) struct ModuleState(FxHashMap<TypeId, Box<dyn Any + Send + Sync>>);
+
+impl ModuleState {
+    /// Returns the state of type `T`, creating it with `T::default()` if absent.
+    #[allow(dead_code)]
+    pub(crate) fn get_mut<T>(&mut self) -> &mut T
+    where
+        T: Default + Send + Sync + 'static,
+    {
+        self.0
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::<T>::default())
+            .downcast_mut()
+            .unwrap()
+    }
+
+    /// Returns `true` if no module has stored state in this map.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Discards the state of all modules.
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// Context passed to the main function of YARA modules.
 #[derive(Default)]
 pub struct ModuleContext<'a> {
@@ -49,6 +90,7 @@ pub struct ModuleContext<'a> {
     pub(crate) olecf_cache: Option<utils::olecf::CachedOlecf<'a>>,
     #[cfg(any(feature = "zip-module", feature = "vba-module"))]
     pub(crate) zip_cache: Option<utils::zip::CachedZip<'a>>,
+    pub(crate) module_state: ModuleState,
 }
 
 impl<'a> ModuleContext<'a> {
@@ -65,6 +107,19 @@ impl<'a> ModuleContext<'a> {
     /// name, if any.
     pub fn get_module_metadata(&self, module_name: &str) -> Option<&[u8]> {
         self.module_metadata.get(module_name).copied()
+    }
+
+    /// Returns the state of type `T` for the current scan.
+    ///
+    /// Data stored here by a module's `main` function is transferred to
+    /// `ScanContext` and read by exported module functions via
+    /// `ScanContext::module_state`.
+    #[allow(dead_code)]
+    pub(crate) fn module_state<T>(&mut self) -> &mut T
+    where
+        T: Default + Send + Sync + 'static,
+    {
+        self.module_state.get_mut()
     }
 }
 

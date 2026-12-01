@@ -1,3 +1,4 @@
+use std::cell::{RefCell, RefMut};
 #[cfg(feature = "rules-profiling")]
 use std::iter;
 use std::marker::PhantomData;
@@ -28,6 +29,7 @@ use crate::compiler::{
     SubPatternAtom, SubPatternFlags, SubPatternId,
 };
 use crate::errors::VariableError;
+use crate::modules::ModuleState;
 use crate::re::CodeLoc;
 use crate::re::fast::FastVM;
 use crate::re::hir::ChainedPatternGap;
@@ -240,6 +242,9 @@ pub struct ScanContext<'r, 'd> {
     /// values are the protobuf messages set with [`Scanner::set_module_output`].
     pub(crate) user_provided_module_outputs:
         FxHashMap<String, Box<dyn MessageDyn>>,
+    /// Per-scan state kept by modules (such as memoized function results and
+    /// parsed module metadata). Cleared in [`Self::reset`] before every scan.
+    pub(crate) module_state: RefCell<ModuleState>,
     /// Match tracker structure that holds unconfirmed and confirmed matches.
     pub(crate) tracker: MatchTracker<'r>,
     /// Engines for custom base64 alphabets used by base64 string modifiers.
@@ -414,6 +419,18 @@ impl ScanContext<'_, '_> {
     pub(crate) fn module_output<T: MessageFull>(&self) -> Option<&T> {
         let m = self.module_outputs.get(T::descriptor().full_name())?.as_ref();
         <dyn MessageDyn>::downcast_ref(m)
+    }
+
+    /// Returns the state of type `T` kept by a module for the current scan.
+    ///
+    /// Initialized with `T::default()` on first access unless the module's
+    /// `main` function already populated it via `ModuleContext::module_state`.
+    #[allow(dead_code)]
+    pub(crate) fn module_state<T>(&self) -> RefMut<'_, T>
+    where
+        T: Default + Send + Sync + 'static,
+    {
+        RefMut::map(self.module_state.borrow_mut(), ModuleState::get_mut)
     }
 
     pub(crate) fn console_log(&mut self, message: String) {
@@ -644,6 +661,9 @@ impl ScanContext<'_, '_> {
 
         // Clear module outputs from previous scans.
         self.module_outputs.clear();
+
+        // Discard per-scan module state from previous scans.
+        self.module_state.get_mut().clear();
 
         // Move the matching rules to the `matching_rules` vector, leaving the
         // `matching_rules_per_ns` map empty.
@@ -2574,6 +2594,7 @@ impl<'r> PinnedScanContext<'r> {
             },
             module_outputs: FxHashMap::default(),
             user_provided_module_outputs: FxHashMap::default(),
+            module_state: RefCell::new(ModuleState::default()),
             tracker: MatchTracker {
                 pattern_matches: PatternMatches::new(),
                 unconfirmed_matches: FxHashMap::default(),

@@ -4,8 +4,6 @@ This allows creating YARA rules that use the file type provided by [libmagic][1]
 
 [1]: https://man7.org/linux/man-pages/man3/libmagic.3.html
  */
-use std::cell::RefCell;
-
 use crate::mods::prelude::*;
 use crate::modules::protos::magic::*;
 
@@ -22,23 +20,23 @@ thread_local! {
             .load(&Default::default())
             .expect("loaded libmagic database")
     };
+}
 
-    static TYPE_CACHE: RefCell<Option<String>> = const { RefCell::new(None) };
-    static MIME_TYPE_CACHE: RefCell<Option<String>> = const { RefCell::new(None) };
+/// Results memoized by the module's functions for the current scan.
+#[derive(Default)]
+struct Cache {
+    type_: Option<String>,
+    mime_type: Option<String>,
 }
 
 fn main(_ctx: &mut ModuleContext, _data: &[u8]) -> Result<Magic, ModuleError> {
-    // With every scanned file the cache must be cleared.
-    TYPE_CACHE.set(None);
-    MIME_TYPE_CACHE.set(None);
-
     Ok(Magic::new())
 }
 
 /// Returns the file type provided by libmagic.
 #[module_export(name = "type")]
 fn file_type(ctx: &mut ScanContext) -> Option<RuntimeString> {
-    let cached = TYPE_CACHE.with(|cache| cache.borrow().clone());
+    let cached = ctx.module_state::<Cache>().type_.clone();
 
     if let Some(cached) = cached {
         return Some(RuntimeString::new(cached));
@@ -46,7 +44,7 @@ fn file_type(ctx: &mut ScanContext) -> Option<RuntimeString> {
 
     match get_type(ctx.scanned_data()?) {
         Ok(type_) => {
-            TYPE_CACHE.replace(Some(type_.clone()));
+            ctx.module_state::<Cache>().type_ = Some(type_.clone());
             Some(RuntimeString::new(type_))
         }
         #[allow(unused_variables)]
@@ -61,7 +59,7 @@ fn file_type(ctx: &mut ScanContext) -> Option<RuntimeString> {
 /// Returns the MIME type provided by libmagic.
 #[module_export(name = "mime_type")]
 fn mime_type(ctx: &mut ScanContext) -> Option<RuntimeString> {
-    let cached = MIME_TYPE_CACHE.with(|cache| cache.borrow().clone());
+    let cached = ctx.module_state::<Cache>().mime_type.clone();
 
     if let Some(cached) = cached {
         return Some(RuntimeString::new(cached));
@@ -69,7 +67,7 @@ fn mime_type(ctx: &mut ScanContext) -> Option<RuntimeString> {
 
     match get_mime_type(ctx.scanned_data()?) {
         Ok(type_) => {
-            MIME_TYPE_CACHE.replace(Some(type_.clone()));
+            ctx.module_state::<Cache>().mime_type = Some(type_.clone());
             Some(RuntimeString::new(type_))
         }
         #[allow(unused_variables)]

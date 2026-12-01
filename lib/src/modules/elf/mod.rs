@@ -4,7 +4,6 @@ This allows creating YARA rules based on ELF metadata, including segments
 and sections information, exported symbols, target platform, etc.
  */
 
-use std::cell::RefCell;
 use std::sync::LazyLock;
 
 use itertools::Itertools;
@@ -20,16 +19,14 @@ pub mod parser;
 mod tests;
 mod tlsh;
 
-thread_local!(
-    static IMPORT_MD5_CACHE: RefCell<Option<String>> =
-        const { RefCell::new(None) };
-    static TLSH_CACHE: RefCell<Option<String>> = const { RefCell::new(None) };
-);
+/// Results memoized by the module's functions for the current scan.
+#[derive(Default)]
+struct Cache {
+    import_md5: Option<String>,
+    telfhash: Option<String>,
+}
 
 fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<ELF, ModuleError> {
-    IMPORT_MD5_CACHE.with(|cache| *cache.borrow_mut() = None);
-    TLSH_CACHE.with(|cache| *cache.borrow_mut() = None);
-
     match parser::ElfParser::new().parse(data) {
         Ok(elf) => Ok(elf),
         Err(_) => Ok(ELF::new()),
@@ -39,13 +36,9 @@ fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<ELF, ModuleError> {
 /// Returns an MD5 hash of the ELF's imported symbols.
 #[module_export]
 fn import_md5(ctx: &mut ScanContext) -> Option<Lowercase<FixedLenString<32>>> {
-    let cached = IMPORT_MD5_CACHE.with(
-        |cache| -> Option<Lowercase<FixedLenString<32>>> {
-            cache.borrow().as_deref().map(|s| {
-                Lowercase::<FixedLenString<32>>::from_slice(ctx, s.as_bytes())
-            })
-        },
-    );
+    let cached = ctx.module_state::<Cache>().import_md5.as_deref().map(|s| {
+        Lowercase::<FixedLenString<32>>::from_slice(ctx, s.as_bytes())
+    });
 
     if cached.is_some() {
         return cached;
@@ -74,9 +67,7 @@ fn import_md5(ctx: &mut ScanContext) -> Option<Lowercase<FixedLenString<32>>> {
 
     let digest = hex::encode(hasher.finalize());
 
-    IMPORT_MD5_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(digest.clone());
-    });
+    ctx.module_state::<Cache>().import_md5 = Some(digest.clone());
 
     Some(Lowercase::<FixedLenString<32>>::new(digest))
 }
@@ -107,12 +98,9 @@ pub(crate) static TELFHASH_EXCLUSIONS: LazyLock<FxHashSet<&'static str>> =
 /// [1]: https://github.com/trendmicro/telfhash
 #[module_export]
 fn telfhash(ctx: &mut ScanContext) -> Option<Uppercase<FixedLenString<72>>> {
-    let cached =
-        TLSH_CACHE.with(|cache| -> Option<Uppercase<FixedLenString<72>>> {
-            cache.borrow().as_deref().map(|s| {
-                Uppercase::<FixedLenString<72>>::from_slice(ctx, s.as_bytes())
-            })
-        });
+    let cached = ctx.module_state::<Cache>().telfhash.as_deref().map(|s| {
+        Uppercase::<FixedLenString<72>>::from_slice(ctx, s.as_bytes())
+    });
 
     if cached.is_some() {
         return cached;
@@ -169,9 +157,7 @@ fn telfhash(ctx: &mut ScanContext) -> Option<Uppercase<FixedLenString<72>>> {
 
     let digest = builder.build().ok()?.hash();
 
-    TLSH_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(digest.clone());
-    });
+    ctx.module_state::<Cache>().telfhash = Some(digest.clone());
 
     Some(Uppercase::<FixedLenString<72>>::new(digest))
 }

@@ -1638,9 +1638,6 @@ fn set_module_output_partial_pe() {
 
     let mut scanner = Scanner::new(&rules);
 
-    // Run a normal scan first so `pe::main` clears thread-local caches.
-    let _ = scanner.scan(b"").unwrap();
-
     let mut pe_data = Box::new(mods::PE::new());
     pe_data.set_is_pe(true);
     pe_data.set_file_alignment(0x200);
@@ -1696,9 +1693,54 @@ fn set_module_output_partial_pe() {
 
     let raw = valid_pe.write_to_bytes().unwrap();
     let mut scanner = Scanner::new(&imphash_rules);
-    let _ = scanner.scan(b"").unwrap();
     scanner.set_module_output_raw("pe", &raw).unwrap();
     assert_eq!(scanner.scan(b"").unwrap().matching_rules().len(), 1);
+}
+
+#[cfg(feature = "pe-module")]
+#[test]
+fn set_module_output_memoized_functions() {
+    let rules = crate::compile(
+        r#"
+        import "pe"
+        rule kernel32 {
+            condition:
+                pe.imphash() == "ac5547a4cef5a0a41523374a369ff4b1"
+        }
+        rule ws2_32 {
+            condition:
+                pe.imphash() == "6217fed3c6a12f3833129136c01a630c"
+        }
+        "#,
+    )
+    .unwrap();
+
+    let pe_importing = |library: &str, function: &str| {
+        let mut func = mods::pe::Function::new();
+        func.set_name(function.to_string());
+        let mut import = mods::pe::Import::new();
+        import.set_library_name(library.to_string());
+        import.functions.push(func);
+        let mut pe_data = Box::new(mods::PE::new());
+        pe_data.set_is_pe(true);
+        pe_data.import_details.push(import);
+        pe_data
+    };
+
+    let mut scanner = Scanner::new(&rules);
+
+    // `pe::main` is skipped when the host supplies the module output; the
+    // imphash memoized for the first scan must not leak into the second.
+    for (library, function, expected_rule) in [
+        ("kernel32.dll", "CreateFileA", "kernel32"),
+        ("ws2_32.dll", "connect", "ws2_32"),
+    ] {
+        scanner.set_module_output(pe_importing(library, function)).unwrap();
+        let results = scanner.scan(b"").unwrap();
+        let matching_rules: Vec<_> =
+            results.matching_rules().map(|rule| rule.identifier()).collect();
+        assert_eq!(matching_rules, [expected_rule]);
+    }
 }
 
 #[test]

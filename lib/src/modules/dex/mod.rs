@@ -4,7 +4,6 @@ This allows creating YARA rules based on metadata extracted from those files.
  */
 use sha1::{Digest, Sha1};
 use simd_adler32::Adler32;
-use std::cell::RefCell;
 
 use crate::compiler::RegExpId;
 use crate::mods::prelude::*;
@@ -15,16 +14,14 @@ pub mod parser;
 #[cfg(test)]
 mod tests;
 
-thread_local!(
-    static CHECKSUM_CACHE: RefCell<Option<i64>> = const { RefCell::new(None) };
-    static SIGNATURE_CACHE: RefCell<Option<String>> =
-        const { RefCell::new(None) };
-);
+/// Results memoized by the module's functions for the current scan.
+#[derive(Default)]
+struct Cache {
+    checksum: Option<i64>,
+    signature: Option<String>,
+}
 
 fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<Dex, ModuleError> {
-    CHECKSUM_CACHE.with(|cache| *cache.borrow_mut() = None);
-    SIGNATURE_CACHE.with(|cache| *cache.borrow_mut() = None);
-
     match parser::Dex::parse(data) {
         Ok(dex) => Ok(dex),
         Err(_) => {
@@ -42,8 +39,7 @@ fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<Dex, ModuleError> {
 /// the one in the header.
 #[module_export]
 fn checksum(ctx: &mut ScanContext) -> Option<i64> {
-    let cached: Option<i64> =
-        CHECKSUM_CACHE.with(|cache| -> Option<i64> { *cache.borrow() });
+    let cached = ctx.module_state::<Cache>().checksum;
 
     if cached.is_some() {
         return cached;
@@ -63,9 +59,7 @@ fn checksum(ctx: &mut ScanContext) -> Option<i64> {
     adler.write(data);
     let hash = adler.finish();
 
-    CHECKSUM_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(hash.into());
-    });
+    ctx.module_state::<Cache>().checksum = Some(hash.into());
 
     Some(hash.into())
 }
@@ -77,13 +71,9 @@ fn checksum(ctx: &mut ScanContext) -> Option<i64> {
 /// the on in the header.
 #[module_export]
 fn signature(ctx: &mut ScanContext) -> Option<Lowercase<FixedLenString<40>>> {
-    let cached = SIGNATURE_CACHE.with(
-        |cache| -> Option<Lowercase<FixedLenString<40>>> {
-            cache.borrow().as_deref().map(|s| {
-                Lowercase::<FixedLenString<40>>::from_slice(ctx, s.as_bytes())
-            })
-        },
-    );
+    let cached = ctx.module_state::<Cache>().signature.as_deref().map(|s| {
+        Lowercase::<FixedLenString<40>>::from_slice(ctx, s.as_bytes())
+    });
 
     if cached.is_some() {
         return cached;
@@ -103,9 +93,7 @@ fn signature(ctx: &mut ScanContext) -> Option<Lowercase<FixedLenString<40>>> {
     hasher.update(data);
     let digest = hex::encode(hasher.finalize());
 
-    SIGNATURE_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(digest.clone());
-    });
+    ctx.module_state::<Cache>().signature = Some(digest.clone());
 
     Some(Lowercase::<FixedLenString<40>>::new(digest))
 }
