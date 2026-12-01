@@ -165,34 +165,50 @@ impl<'r> Scanner<'r> {
         search_res?;
 
         let context_size = ctx.match_context_size;
+        let block_end = base.saturating_add(data.len());
+        let ranges = ctx.tracker.block_matches.as_mut().unwrap();
 
-        // Gather snippets of data for every match newly inserted or extended
-        // in the block that was just scanned.
-        for match_range in
-            ctx.tracker.block_matches.as_mut().unwrap().drain(..)
-        {
+        // Expand every match newly inserted or extended in this block by
+        // `context_size`, clamped to the block boundaries, and express it as a
+        // block-relative range.
+        for range in ranges.iter_mut() {
             let context_start =
-                cmp::max(match_range.start.saturating_sub(context_size), base);
+                cmp::max(range.start.saturating_sub(context_size), base);
+            let context_end =
+                cmp::min(range.end.saturating_add(context_size), block_end);
+            *range = (context_start - base)..(context_end - base);
+        }
 
-            let context_end = cmp::min(
-                match_range.end.saturating_add(context_size),
-                base + data.len(),
-            );
+        // Merge overlapping and adjacent ranges so each byte in the block is
+        // copied at most once. Patterns with large jumps (e.g.
+        // `{ 4D 5A [0-] 50 45 00 00 }`) can produce O(N) matches that overlap
+        // almost completely; copying each match individually would allocate
+        // O(N^2) memory for a single block.
+        ranges.sort_unstable_by_key(|range| range.start);
+        ranges.dedup_by(|range, merged| {
+            if range.start <= merged.end {
+                merged.end = cmp::max(merged.end, range.end);
+                true
+            } else {
+                false
+            }
+        });
 
-            let block_start = context_start - base;
-            let block_end = context_end - base;
+        // Gather one snippet per merged range.
+        for range in ranges.drain(..) {
+            // Snippets are indexed by the offset where they start.
+            let snippet_offset = base + range.start;
 
-            if let Some(context_data) = data.get(block_start..block_end) {
-                // Snippets are indexed by the offset where the context starts.
-                match self.snippets.entry(context_start) {
+            if let Some(snippet_data) = data.get(range) {
+                match self.snippets.entry(snippet_offset) {
                     Entry::Occupied(mut entry) => {
                         let snippet = entry.get_mut();
-                        if context_data.len() > snippet.len() {
-                            entry.insert(context_data.to_vec());
+                        if snippet_data.len() > snippet.len() {
+                            entry.insert(snippet_data.to_vec());
                         }
                     }
                     Entry::Vacant(entry) => {
-                        entry.insert(context_data.to_vec());
+                        entry.insert(snippet_data.to_vec());
                     }
                 }
             } else {
@@ -433,6 +449,107 @@ mod tests {
         let (data2, range2) = match2.data_with_context();
         assert_eq!(data2, b"olor ipsum sit ".as_slice());
         assert_eq!(range2, 5..10);
+    }
+
+    #[test]
+    fn block_scanner_context_of_nearby_matches() {
+        let rules = compile(
+            r#"
+            rule test { strings: $a = "ipsum" condition: $a }"#,
+        )
+        .unwrap();
+
+        let mut scanner = Scanner::new(&rules);
+
+        // The first two matches are adjacent so their contexts overlap and
+        // merge into one snippet; the third match's context is disjoint and
+        // stays in its own snippet without retaining the gap in between.
+        scanner
+            .match_context_size(5)
+            .scan(1000, b"Lorem ipsumipsum sit amet----dolor ipsum!")
+            .unwrap();
+
+        assert_eq!(scanner.snippets.len(), 2);
+        assert_eq!(
+            scanner.snippets.get(&1001).map(|s| s.as_slice()),
+            Some(b"orem ipsumipsum sit ".as_slice())
+        );
+        assert_eq!(
+            scanner.snippets.get(&1030).map(|s| s.as_slice()),
+            Some(b"olor ipsum!".as_slice())
+        );
+
+        let results = scanner.finish().unwrap();
+        let rule = results.matching_rules().next().unwrap();
+        let pattern = rule.patterns().next().unwrap();
+        let mut matches = pattern.matches();
+
+        let match1 = matches.next().unwrap();
+        assert_eq!(match1.range(), 1006..1011);
+        assert_eq!(
+            match1.data_with_context(),
+            (b"orem ipsumipsum".as_slice(), 5..10)
+        );
+
+        let match2 = matches.next().unwrap();
+        assert_eq!(match2.range(), 1011..1016);
+        assert_eq!(
+            match2.data_with_context(),
+            (b"ipsumipsum sit ".as_slice(), 5..10)
+        );
+
+        let match3 = matches.next().unwrap();
+        assert_eq!(match3.range(), 1035..1040);
+        assert_eq!(
+            match3.data_with_context(),
+            (b"olor ipsum!".as_slice(), 5..10)
+        );
+
+        assert!(matches.next().is_none());
+    }
+
+    #[test]
+    fn block_scanner_overlapping_matches() {
+        let rules = compile(
+            r#"
+            rule test {
+                strings:
+                    $a = { 4D 5A [0-] 50 45 00 00 }
+                condition:
+                    $a
+            }"#,
+        )
+        .unwrap();
+
+        // Every `MZ` starts a match that ends with the trailing `PE\0\0`.
+        let mut block = b"MZ".repeat(1000);
+        block.extend_from_slice(b"PE\0\0");
+
+        let mut scanner = Scanner::new(&rules);
+
+        scanner
+            .scan(0, b"MZ")
+            .unwrap()
+            .scan(5000, block.as_slice())
+            .unwrap()
+            .scan(10000, b"PE\0\0")
+            .unwrap();
+
+        // Overlapping matches within the block must share a single snippet.
+        assert_eq!(scanner.snippets.len(), 1);
+        assert_eq!(scanner.snippets.get(&5000), Some(&block));
+
+        let results = scanner.finish().unwrap();
+        let rule = results.matching_rules().next().unwrap();
+        let pattern = rule.patterns().next().unwrap();
+        let matches = pattern.matches();
+
+        assert_eq!(matches.len(), 1000);
+
+        for (i, match_) in matches.enumerate() {
+            assert_eq!(match_.range(), 5000 + i * 2..5000 + block.len());
+            assert_eq!(match_.data(), &block[i * 2..]);
+        }
     }
 
     #[test]
