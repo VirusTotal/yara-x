@@ -11,7 +11,9 @@ use crate::modules::protos::yara::exts::{
     enum_options, enum_value, field_options, message_options, module_options,
 };
 use crate::symbols::{Symbol, SymbolLookup};
-use crate::types::{Array, Map, StringConstraint, TypeValue, Value};
+use crate::types::{
+    Array, Map, StringConstraint, StringKey, TypeValue, Value,
+};
 use crate::wasm::WasmExport;
 use bstr::BString;
 use indexmap::{IndexMap, IndexSet};
@@ -1440,7 +1442,9 @@ impl Struct {
             let mut result = IndexMap::default();
             for (key, value) in map.into_iter() {
                 result.insert(
-                    BString::from(Self::value_as_string(key)),
+                    StringKey(Rc::new(BString::from(Self::value_as_string(
+                        key,
+                    )))),
                     Self::new_value(
                         value_ty,
                         Some(value),

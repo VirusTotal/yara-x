@@ -84,7 +84,7 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::{LazyLock, OnceLock};
 
-use bstr::{BString, ByteSlice};
+use bstr::BString;
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 use yara_x_macros::wasm_export;
@@ -1525,7 +1525,7 @@ macro_rules! gen_map_lookup_by_index_fn {
         ) -> (Rc<BString>, $val) {
             map.with_string_keys()
                 .get_index(index as usize)
-                .map(|(key, value)| (Rc::new(key.clone()), value.$as()))
+                .map(|(key, value)| (key.0.clone(), value.$as()))
                 .unwrap()
         }
     };
@@ -1618,9 +1618,7 @@ pub(crate) fn map_lookup_by_index_string_string(
 ) -> (Rc<BString>, Rc<BString>) {
     map.with_string_keys()
         .get_index(index as usize)
-        .map(|(key, value)| {
-            (Rc::new(key.as_bstr().to_owned()), value.as_string())
-        })
+        .map(|(key, value)| (key.0.clone(), value.as_string()))
         .unwrap()
 }
 
@@ -1644,9 +1642,7 @@ pub(crate) fn map_lookup_by_index_string_struct(
 ) -> (Rc<BString>, Rc<Struct>) {
     map.with_string_keys()
         .get_index(index as usize)
-        .map(|(key, value)| {
-            (Rc::new(key.as_bstr().to_owned()), value.as_struct())
-        })
+        .map(|(key, value)| (key.0.clone(), value.as_struct()))
         .unwrap()
 }
 

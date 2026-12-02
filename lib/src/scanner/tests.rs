@@ -1543,6 +1543,41 @@ fn runtime_string_from_large_slice() {
     assert_eq!(results.matching_rules().len(), 2);
 }
 
+#[cfg(feature = "test_proto2-module")]
+#[test]
+fn map_keys_are_not_copied_on_each_iteration() {
+    let rules = crate::compile(
+        r#"
+        import "test_proto2"
+        rule test {
+            condition:
+                for all i in (1..1000) : (
+                    for all key, value in test_proto2.map_string_string : (
+                        key == "foo" and value == "FOO" and i > 0
+                    )
+                    and
+                    for all key, value in test_proto2.map_string_int64 : (
+                        key == "one" and value == 1
+                    )
+                    and
+                    for all key, value in test_proto2.map_string_struct : (
+                        key == "foo" and value.nested_int64_one == 1
+                    )
+                )
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut scanner = Scanner::new(&rules);
+    let results = scanner.scan(b"").unwrap();
+    assert_eq!(results.matching_rules().len(), 1);
+
+    // Iterating string-keyed maps must reuse each key's stored `Rc<BString>`
+    // instead of inserting a fresh copy into `runtime_objects` per iteration.
+    assert!(scanner.ctx.get_mut().runtime_objects.len() < 20);
+}
+
 #[test]
 fn anchored_pattern_large_offsets() {
     let rules = crate::compile(
