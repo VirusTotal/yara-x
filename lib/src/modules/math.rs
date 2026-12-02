@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::cmp;
 use std::f64::consts::PI;
 
@@ -13,15 +12,12 @@ type ByteDistribution = [u64; 256];
 const DISTRIBUTION_CACHE_MIN_LEN: usize = 4096;
 const DISTRIBUTION_CACHE_MAX_ENTRIES: usize = 8;
 
-thread_local!(
-    static DISTRIBUTION_CACHE: RefCell<
-        FxHashMap<(usize, usize), ByteDistribution>,
-    > = RefCell::new(FxHashMap::default());
-);
+/// Byte distributions memoized for the current scan. Keys are `(start, end)`
+/// offsets within the scanned data.
+#[derive(Default)]
+struct DistributionCache(FxHashMap<(usize, usize), ByteDistribution>);
 
 fn main(_ctx: &mut ModuleContext, _data: &[u8]) -> Result<Math, ModuleError> {
-    DISTRIBUTION_CACHE.with(|cache| cache.borrow_mut().clear());
-
     // Nothing to do, but we have to return our protobuf
     Ok(Math::new())
 }
@@ -137,7 +133,7 @@ fn percentage_range(
 #[module_export(name = "mode")]
 fn mode_global(ctx: &ScanContext) -> Option<i64> {
     let data = ctx.scanned_data()?;
-    let distribution = distribution_for_range(data, 0, data.len())?;
+    let distribution = distribution_for_range(ctx, data, 0, data.len())?;
     mode_from_distribution(&distribution, data.len())
 }
 
@@ -146,7 +142,7 @@ fn mode_global(ctx: &ScanContext) -> Option<i64> {
 fn mode_range(ctx: &ScanContext, offset: i64, length: i64) -> Option<i64> {
     let data = ctx.scanned_data()?;
     let (start, end) = data_range(data, offset, length)?;
-    let distribution = distribution_for_range(data, start, end)?;
+    let distribution = distribution_for_range(ctx, data, start, end)?;
     mode_from_distribution(&distribution, end - start)
 }
 
@@ -162,7 +158,7 @@ fn count_global(ctx: &ScanContext, byte: i64) -> Option<i64> {
 fn entropy_data(ctx: &ScanContext, offset: i64, length: i64) -> Option<f64> {
     let data = ctx.scanned_data()?;
     let (start, end) = data_range(data, offset, length)?;
-    let distribution = distribution_for_range(data, start, end)?;
+    let distribution = distribution_for_range(ctx, data, start, end)?;
     Some(entropy_from_distribution(&distribution, end - start))
 }
 
@@ -182,7 +178,7 @@ fn deviation_data(
 ) -> Option<f64> {
     let data = ctx.scanned_data()?;
     let (start, end) = data_range(data, offset, length)?;
-    let distribution = distribution_for_range(data, start, end)?;
+    let distribution = distribution_for_range(ctx, data, start, end)?;
     deviation_from_distribution(&distribution, end - start, mean)
 }
 
@@ -201,7 +197,7 @@ fn deviation_string(
 fn mean_data(ctx: &ScanContext, offset: i64, length: i64) -> Option<f64> {
     let data = ctx.scanned_data()?;
     let (start, end) = data_range(data, offset, length)?;
-    let distribution = distribution_for_range(data, start, end)?;
+    let distribution = distribution_for_range(ctx, data, start, end)?;
     mean_from_distribution(&distribution, end - start)
 }
 
@@ -267,6 +263,7 @@ fn data_range(
 }
 
 fn distribution_for_range(
+    ctx: &ScanContext,
     data: &[u8],
     start: usize,
     end: usize,
@@ -279,19 +276,17 @@ fn distribution_for_range(
 
     let key = (start, end);
     if let Some(distribution) =
-        DISTRIBUTION_CACHE.with(|cache| cache.borrow().get(&key).copied())
+        ctx.module_state::<DistributionCache>().0.get(&key).copied()
     {
         return Some(distribution);
     }
 
     let distribution = byte_distribution(data);
 
-    DISTRIBUTION_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() < DISTRIBUTION_CACHE_MAX_ENTRIES {
-            cache.insert(key, distribution);
-        }
-    });
+    let mut cache = ctx.module_state::<DistributionCache>();
+    if cache.0.len() < DISTRIBUTION_CACHE_MAX_ENTRIES {
+        cache.0.insert(key, distribution);
+    }
 
     Some(distribution)
 }

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 #[cfg(feature = "logging")]
 use std::time::Instant;
@@ -34,7 +34,7 @@ use crate::compiler::emit::{EmitContext, emit_rule_condition};
 use crate::compiler::errors::{
     CompileError, ConditionTooLarge, ConflictingRuleIdentifier, CustomError,
     DuplicateRule, DuplicateTag, EmitWasmError, InvalidRegexp, InvalidUTF8,
-    UnknownModule, UnusedPattern,
+    TooManyAtoms, UnknownModule, UnusedPattern,
 };
 use crate::compiler::report::ReportBuilder;
 use crate::compiler::{CompileContext, VarStack};
@@ -418,6 +418,9 @@ pub struct Compiler<'a> {
     /// sub-pattern it belongs to.
     atoms: Vec<SubPatternAtom>,
 
+    /// Maximum number of atoms allowed across all rules added to this compiler.
+    max_atoms: usize,
+
     /// A vector that contains the code for all regexp patterns (this includes
     /// hex patterns which are just a special case of regexp). The code for
     /// each regexp is appended to the vector, during the compilation process
@@ -556,6 +559,7 @@ impl<'a> Compiler<'a> {
             sub_patterns: Vec::new(),
             anchored_sub_patterns: Vec::new(),
             atoms: Vec::new(),
+            max_atoms: MAX_ATOMS,
             re_code: Vec::new(),
             imported_modules: Vec::new(),
             ignored_modules: FxHashSet::default(),
@@ -576,6 +580,12 @@ impl<'a> Compiler<'a> {
             literal_sets: FxHashMap::default(),
             rule_constraints: Vec::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn max_atoms(&mut self, max: usize) -> &mut Self {
+        self.max_atoms = max;
+        self
     }
 
     /// Adds a directory to the list of directories where the compiler should
@@ -843,11 +853,8 @@ impl<'a> Compiler<'a> {
             // An alternative is changing the `Rc` in some variants of `TypeValue`
             // to `Arc`, as the root cause that prevents `Struct` from being `Send`
             // is the use of `Rc` in `TypeValue`.
-            let serialized_globals = bincode::serde::encode_to_vec(
-                this.root_struct,
-                bincode::config::standard().with_variable_int_encoding(),
-            )
-            .expect("failed to serialize global variables");
+            let serialized_globals = postcard::to_stdvec(&this.root_struct)
+                .expect("failed to serialize global variables");
 
             let mut filesize_bounds = FxHashMap::default();
             let mut header_constraints = FxHashMap::default();
@@ -1401,6 +1408,11 @@ impl Compiler<'_> {
     /// containing `..` from reading files outside the allowed directories. In
     /// all cases, the included file must be a regular file, which prevents
     /// reading from devices like `/dev/zero` or named pipes.
+    ///
+    /// A path that can't be resolved, or that escapes the allowed directories
+    /// (including transiently via `..`), is always reported as not found so
+    /// `include` diagnostics don't reveal whether files or directories exist
+    /// outside the allowed directories.
     fn read_included_file(
         &mut self,
         include: &Include,
@@ -1418,13 +1430,51 @@ impl Compiler<'_> {
                 cwd.clone().into_iter().collect()
             };
 
+        // Resolves `..` components and symbolic links and ensures the result
+        // stays inside one of the include roots. Any resolution error (such as
+        // `ENOTDIR`, `EACCES`, `ELOOP`, or `ENAMETOOLONG`) is converted to
+        // `NotFound` so paths outside the roots produce the same diagnostic
+        // whether they exist or not.
+        let resolve = |path: &Path| -> Result<PathBuf, io::Error> {
+            path.canonicalize()
+                .ok()
+                .filter(|path| {
+                    include_roots.iter().any(|root| path.starts_with(root))
+                })
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        };
+
         let read_file =
             |path: PathBuf| -> Result<(Vec<u8>, PathBuf), io::Error> {
-                let mut path = path.canonicalize()?;
+                // Make the path absolute so every prefix can be resolved on
+                // its own.
+                let path = match &cwd {
+                    Some(cwd) => cwd.join(path),
+                    None => path,
+                };
 
-                if !include_roots.iter().any(|root| path.starts_with(root)) {
-                    return Err(io::Error::from(io::ErrorKind::NotFound));
+                // Only follow `..` when the preceding directory resolves inside
+                // an include root, or when continuing an immediate run of `..`
+                // (walking strictly upward from an in-root directory only
+                // crosses ancestors known to exist). Otherwise a path like
+                // `../priv/../rules/ok.yar` would succeed or fail depending on
+                // whether `priv` exists outside the roots. Replacing `prefix`
+                // with its resolved path keeps the walk linear.
+                let mut prefix = PathBuf::new();
+                let mut prev_was_parent = false;
+                for component in path.components() {
+                    if component == Component::ParentDir {
+                        if !prev_was_parent {
+                            prefix = resolve(&prefix)?;
+                        }
+                        prev_was_parent = true;
+                    } else {
+                        prev_was_parent = false;
+                    }
+                    prefix.push(component);
                 }
+
+                let mut path = resolve(&path)?;
 
                 if !fs::metadata(&path)?.is_file() {
                     return Err(io::Error::new(
@@ -1483,6 +1533,12 @@ impl Compiler<'_> {
     {
         let mut already_imported = FxHashMap::default();
 
+        // Identifiers that are not defined because this source file imports
+        // a banned module: the module itself, and the rules that were ignored
+        // for depending on it. Each identifier is associated to the index in
+        // `self.errors` of the error produced by the `import` statement.
+        let mut banned_identifiers = HashMap::new();
+
         for item in items {
             match item {
                 ast::Item::Import(import) => {
@@ -1512,6 +1568,11 @@ impl Compiler<'_> {
                     // Import the module. This updates `self.root_struct` if
                     // necessary.
                     if let Err(err) = self.c_import(import) {
+                        if self.banned_modules.contains_key(import.module_name)
+                        {
+                            banned_identifiers
+                                .insert(import.module_name, self.errors.len());
+                        }
                         self.errors.push(err);
                     }
                 }
@@ -1588,6 +1649,31 @@ impl Compiler<'_> {
                 }
                 ast::Item::Rule(rule) => {
                     if let Err(err) = self.c_rule(rule) {
+                        // If the error is due to an unknown identifier, and
+                        // the identifier is a banned module imported by this
+                        // source file, or a rule that depends on it, the
+                        // rule is ignored without producing additional
+                        // errors. The error that matters is the one already
+                        // produced by the `import` statement.
+                        let banned_import_err = match &err {
+                            CompileError::UnknownIdentifier(unknown) => {
+                                banned_identifiers
+                                    .get(unknown.identifier())
+                                    .copied()
+                            }
+                            _ => None,
+                        };
+                        if let Some(err_idx) = banned_import_err {
+                            banned_identifiers
+                                .insert(rule.identifier.name, err_idx);
+                            self.ignored_rules.push((
+                                rule.identifier.name.to_string(),
+                                IgnoredRuleReasonInternal::CompileError(
+                                    err_idx,
+                                ),
+                            ));
+                            continue;
+                        }
                         self.ignored_rules.push((
                             rule.identifier.name.to_string(),
                             IgnoredRuleReasonInternal::CompileError(
@@ -2038,6 +2124,19 @@ impl Compiler<'_> {
                         }
                     }
                 };
+                // The Aho-Corasick automaton built by `Compiler::build` can't
+                // hold more than `max_atoms` atoms across all rules added to
+                // the compiler. Enforce the limit here while the rule can still
+                // be rolled back, since `Compiler::build` is infallible.
+                if self.atoms.len() > self.max_atoms {
+                    self.restore_snapshot(snapshot);
+                    return Err(TooManyAtoms::build(
+                        &self.report_builder,
+                        self.max_atoms,
+                        self.report_builder
+                            .span_to_code_loc(rule.identifier.span()),
+                    ));
+                }
                 pending_patterns.remove(pattern_id);
             }
         }
@@ -2139,6 +2238,24 @@ impl Compiler<'_> {
         // Yes, module exists.
         let module = module.unwrap();
 
+        // Is the module banned? If yes, produce an error. This check is done
+        // before adding the module to `self.root_struct`,
+        // `self.imported_modules` and the symbol table, because a banned
+        // module must not be usable by any rule, nor appear as imported in
+        // the compiled rules. `c_items` takes care of not producing
+        // additional errors due to undefined identifiers when the banned
+        // module is used in some rule condition.
+        if let Some((error_title, error_msg)) =
+            self.banned_modules.get(module_name)
+        {
+            return Err(CustomError::build(
+                &self.report_builder,
+                error_title.clone(),
+                error_msg.clone(),
+                self.report_builder.span_to_code_loc(import.span()),
+            ));
+        }
+
         // If the module has not been added to `self.root_struct` and
         // `self.imported_modules`, do it.
         if !self.root_struct.has_field(module_name) {
@@ -2171,21 +2288,6 @@ impl Compiler<'_> {
                 module_name,
                 self.root_struct.lookup(module_name).unwrap(),
             );
-        }
-
-        // Is the module banned? If yes, produce an error. Notice however that
-        // this check is done after the module has been added to the symbol
-        // table because we don't want additional errors due to undefined
-        // identifiers when the banned module is used in some rule condition.
-        if let Some((error_title, error_msg)) =
-            self.banned_modules.get(module_name)
-        {
-            return Err(CustomError::build(
-                &self.report_builder,
-                error_title.clone(),
-                error_msg.clone(),
-                self.report_builder.span_to_code_loc(import.span()),
-            ));
         }
 
         Ok(())
@@ -2510,6 +2612,7 @@ impl Compiler<'_> {
             flags.insert(SubPatternFlags::FullwordRight);
         }
 
+        let max_atoms = self.max_atoms;
         let mut process_literal = |literal: &hir::Literal, wide: bool| {
             let pattern_lit_id =
                 self.intern_literal(literal.0.as_bytes(), wide);
@@ -2542,6 +2645,8 @@ impl Compiler<'_> {
                     SubPatternAtom::from_atom,
                 );
             }
+
+            self.atoms.len()
         };
 
         let inner;
@@ -2567,11 +2672,11 @@ impl Compiler<'_> {
                     .iter()
                     .map(|l| cast!(l.kind(), hir::HirKind::Literal));
                 for literal in literals {
-                    if raw {
-                        process_literal(literal, false);
+                    if raw && process_literal(literal, false) > max_atoms {
+                        break;
                     }
-                    if wide {
-                        process_literal(literal, true);
+                    if wide && process_literal(literal, true) > max_atoms {
+                        break;
                     }
                 }
             }
@@ -2663,6 +2768,9 @@ impl Compiler<'_> {
         }
 
         for (i, p) in trailing.iter().enumerate() {
+            if self.atoms.len() > self.max_atoms {
+                break;
+            }
             let mut flags = common_flags;
 
             // The last pattern in the chain has the `LastInChain` flag and
@@ -3369,14 +3477,15 @@ impl Warnings {
                 && let Some(spans) =
                     self.suppressed_warnings.get(warning.code())
             {
-                'l: for disabled_span in spans {
-                    for label in warning.labels() {
-                        if disabled_span.contains(label.span()) {
-                            warn = false;
-                            break 'l;
-                        }
-                    }
-                }
+                // Use `label_spans()` instead of `labels()` to avoid acquiring
+                // the code cache lock and computing line/column numbers when
+                // only the label spans are needed.
+                warn = !spans.iter().any(|suppressed_span| {
+                    warning
+                        .report()
+                        .label_spans()
+                        .any(|label_span| suppressed_span.contains(label_span))
+                });
             }
 
             if warn {
@@ -3429,10 +3538,15 @@ impl Warnings {
 
     /// Suppress the warning with the given code, for the given span.
     pub fn suppress(&mut self, code: &str, span: Span) {
-        self.suppressed_warnings
-            .entry(code.to_string())
-            .or_default()
-            .push(span);
+        let spans =
+            self.suppressed_warnings.entry(code.to_string()).or_default();
+
+        // A comment that suppresses the same warning multiple times (e.g.
+        // `// suppress: foo, foo`) produces consecutive calls with the same
+        // span. Don't store the span more than once.
+        if spans.last() != Some(&span) {
+            spans.push(span);
+        }
     }
 
     #[inline]

@@ -2,7 +2,8 @@
 
 use std::borrow::Borrow;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::iter;
 use std::num::NonZeroU32;
@@ -478,492 +479,525 @@ pub(in crate::compiler) fn regexp_pattern_from_ast<'src>(
 }
 
 /// Given the AST for some expression, creates its IR.
+///
+/// Each match arm returns its `Result` directly and delegates bulky logic to
+/// out-of-line helpers so that recursive calls through `expr_from_ast` keep a
+/// small stack frame in both debug and release builds.
 fn expr_from_ast<'src>(
     ctx: &mut CompileContext<'_, 'src>,
     expr: &ast::Expr<'src>,
 ) -> Result<ExprId, CompileError> {
-    let expr = match expr {
-        ast::Expr::Entrypoint { span } => {
-            let code_loc = ctx.report_builder.span_to_code_loc(span.clone());
-
-            let mut err = EntrypointUnsupported::build(
-                ctx.report_builder,
-                code_loc.clone(),
-            );
-
-            err.report_mut()
-                .new_section(Level::HELP, "use `pe.entry_point`, elf.entry_point` or `macho.entry_point`")
-                .patch(code_loc, "pe.entry_point");
-
-            return Err(err);
-        }
-        ast::Expr::Filesize { .. } => ctx.ir.filesize(),
-
+    match expr {
+        ast::Expr::Entrypoint { span } => entrypoint_expr_from_ast(ctx, span),
+        ast::Expr::Filesize { .. } => Ok(ctx.ir.filesize()),
         ast::Expr::True { .. } => {
-            ctx.ir.constant(TypeValue::const_bool_from(true))
+            Ok(ctx.ir.constant(TypeValue::const_bool_from(true)))
         }
-
         ast::Expr::False { .. } => {
-            ctx.ir.constant(TypeValue::const_bool_from(false))
+            Ok(ctx.ir.constant(TypeValue::const_bool_from(false)))
         }
-
-        ast::Expr::LiteralInteger(lit) => ctx.ir.constant(
+        ast::Expr::LiteralInteger(lit) => Ok(ctx.ir.constant(
             TypeValue::const_integer_from_bits(lit.value, lit.is_unsigned),
-        ),
-
+        )),
         ast::Expr::LiteralFloat(lit) => {
-            ctx.ir.constant(TypeValue::const_float_from(lit.value))
+            Ok(ctx.ir.constant(TypeValue::const_float_from(lit.value)))
         }
+        ast::Expr::LiteralString(lit) => Ok(ctx
+            .ir
+            .constant(TypeValue::const_string_from(lit.value.as_bytes()))),
+        ast::Expr::Regexp(regexp) => regexp_expr_from_ast(ctx, regexp),
 
-        ast::Expr::LiteralString(lit) => {
-            ctx.ir.constant(TypeValue::const_string_from(lit.value.as_bytes()))
-        }
-
-        ast::Expr::Regexp(regexp) => {
-            let hir = re::parser::Parser::new()
-                .relaxed_re_syntax(ctx.relaxed_re_syntax)
-                .parse(regexp.as_ref())
-                .map_err(|err| {
-                    re_error_to_compile_error(ctx.report_builder, regexp, err)
-                })?;
-
-            re::hir::Hir::build_automata(&[hir]).map_err(|err| {
-                InvalidRegexp::build(
-                    ctx.report_builder,
-                    err.to_string(),
-                    ctx.report_builder.span_to_code_loc(regexp.span()),
-                    None,
-                )
-            })?;
-
-            ctx.ir
-                .constant(TypeValue::Regexp(Some(Regexp::new(regexp.literal))))
-        }
-
-        ast::Expr::Defined(expr) => defined_expr_from_ast(ctx, expr)?,
+        ast::Expr::Defined(expr) => defined_expr_from_ast(ctx, expr),
 
         // Boolean operations
-        ast::Expr::Not(expr) => not_expr_from_ast(ctx, expr)?,
-        ast::Expr::And(operands) => and_expr_from_ast(ctx, operands)?,
-        ast::Expr::Or(operands) => or_expr_from_ast(ctx, operands)?,
+        ast::Expr::Not(expr) => not_expr_from_ast(ctx, expr),
+        ast::Expr::And(operands) => and_expr_from_ast(ctx, operands),
+        ast::Expr::Or(operands) => or_expr_from_ast(ctx, operands),
 
         // Arithmetic operations
-        ast::Expr::Minus(expr) => minus_expr_from_ast(ctx, expr)?,
-        ast::Expr::Add(expr) => add_expr_from_ast(ctx, expr)?,
-        ast::Expr::Sub(expr) => sub_expr_from_ast(ctx, expr)?,
-        ast::Expr::Mul(expr) => mul_expr_from_ast(ctx, expr)?,
-        ast::Expr::Div(expr) => div_expr_from_ast(ctx, expr)?,
-        ast::Expr::Mod(expr) => mod_expr_from_ast(ctx, expr)?,
+        ast::Expr::Minus(expr) => minus_expr_from_ast(ctx, expr),
+        ast::Expr::Add(expr) => add_expr_from_ast(ctx, expr),
+        ast::Expr::Sub(expr) => sub_expr_from_ast(ctx, expr),
+        ast::Expr::Mul(expr) => mul_expr_from_ast(ctx, expr),
+        ast::Expr::Div(expr) => div_expr_from_ast(ctx, expr),
+        ast::Expr::Mod(expr) => mod_expr_from_ast(ctx, expr),
 
         // Shift operations
-        ast::Expr::Shl(expr) => shl_expr_from_ast(ctx, expr)?,
-        ast::Expr::Shr(expr) => shr_expr_from_ast(ctx, expr)?,
+        ast::Expr::Shl(expr) => shl_expr_from_ast(ctx, expr),
+        ast::Expr::Shr(expr) => shr_expr_from_ast(ctx, expr),
 
         // Bitwise operations
-        ast::Expr::BitwiseNot(expr) => bitwise_not_expr_from_ast(ctx, expr)?,
-        ast::Expr::BitwiseAnd(expr) => bitwise_and_expr_from_ast(ctx, expr)?,
-        ast::Expr::BitwiseOr(expr) => bitwise_or_expr_from_ast(ctx, expr)?,
-        ast::Expr::BitwiseXor(expr) => bitwise_xor_expr_from_ast(ctx, expr)?,
+        ast::Expr::BitwiseNot(expr) => bitwise_not_expr_from_ast(ctx, expr),
+        ast::Expr::BitwiseAnd(expr) => bitwise_and_expr_from_ast(ctx, expr),
+        ast::Expr::BitwiseOr(expr) => bitwise_or_expr_from_ast(ctx, expr),
+        ast::Expr::BitwiseXor(expr) => bitwise_xor_expr_from_ast(ctx, expr),
 
         // Comparison operations
-        ast::Expr::Eq(expr) => {
-            let eq_expr = eq_expr_from_ast(ctx, expr)?;
+        ast::Expr::Eq(expr) => eq_from_ast(ctx, expr),
+        ast::Expr::Ne(expr) => ne_expr_from_ast(ctx, expr),
+        ast::Expr::Gt(expr) => gt_expr_from_ast(ctx, expr),
+        ast::Expr::Ge(expr) => ge_expr_from_ast(ctx, expr),
+        ast::Expr::Lt(expr) => lt_expr_from_ast(ctx, expr),
+        ast::Expr::Le(expr) => le_expr_from_ast(ctx, expr),
 
-            let (lhs, rhs) = match ctx.ir.get(eq_expr) {
-                Expr::Eq { lhs, rhs } => (*lhs, *rhs),
+        // String operations
+        ast::Expr::Contains(expr) => contains_expr_from_ast(ctx, expr),
+        ast::Expr::IContains(expr) => icontains_expr_from_ast(ctx, expr),
+        ast::Expr::StartsWith(expr) => startswith_expr_from_ast(ctx, expr),
+        ast::Expr::IStartsWith(expr) => istartswith_expr_from_ast(ctx, expr),
+        ast::Expr::EndsWith(expr) => endswith_expr_from_ast(ctx, expr),
+        ast::Expr::IEndsWith(expr) => iendswith_expr_from_ast(ctx, expr),
+        ast::Expr::IEquals(expr) => iequals_expr_from_ast(ctx, expr),
+        ast::Expr::Matches(expr) => matches_expr_from_ast(ctx, expr),
+        ast::Expr::Of(of) => of_expr_from_ast(ctx, of),
+        ast::Expr::ForOf(for_of) => for_of_expr_from_ast(ctx, for_of),
+        ast::Expr::ForIn(for_in) => for_in_expr_from_ast(ctx, for_in),
+        ast::Expr::With(with) => with_expr_from_ast(ctx, with),
+        ast::Expr::FuncCall(func_call) => func_call_from_ast(ctx, func_call),
+        ast::Expr::FieldAccess(expr) => field_access_from_ast(ctx, expr),
+        ast::Expr::Ident(ident) => ident_from_ast(ctx, ident),
+        ast::Expr::PatternMatch(p) => pattern_match_from_ast(ctx, p),
+        ast::Expr::PatternCount(p) => pattern_count_from_ast(ctx, p),
+        ast::Expr::PatternOffset(p) => pattern_offset_from_ast(ctx, p),
+        ast::Expr::PatternLength(p) => pattern_length_from_ast(ctx, p),
+        ast::Expr::Lookup(expr) => lookup_expr_from_ast(ctx, expr),
+    }
+}
+
+#[inline(never)]
+fn entrypoint_expr_from_ast<'src>(
+    ctx: &CompileContext<'_, 'src>,
+    span: &Span,
+) -> Result<ExprId, CompileError> {
+    let code_loc = ctx.report_builder.span_to_code_loc(span.clone());
+
+    let mut err =
+        EntrypointUnsupported::build(ctx.report_builder, code_loc.clone());
+
+    err.report_mut()
+        .new_section(
+            Level::HELP,
+            "use `pe.entry_point`, elf.entry_point` or `macho.entry_point`",
+        )
+        .patch(code_loc, "pe.entry_point");
+
+    Err(err)
+}
+
+#[inline(never)]
+fn regexp_expr_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    regexp: &ast::Regexp<'src>,
+) -> Result<ExprId, CompileError> {
+    let hir = re::parser::Parser::new()
+        .relaxed_re_syntax(ctx.relaxed_re_syntax)
+        .parse(regexp)
+        .map_err(|err| {
+            re_error_to_compile_error(ctx.report_builder, regexp, err)
+        })?;
+
+    re::hir::Hir::build_automata(&[hir]).map_err(|err| {
+        InvalidRegexp::build(
+            ctx.report_builder,
+            err.to_string(),
+            ctx.report_builder.span_to_code_loc(regexp.span()),
+            None,
+        )
+    })?;
+
+    Ok(ctx.ir.constant(TypeValue::Regexp(Some(Regexp::new(regexp.literal)))))
+}
+
+fn eq_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    expr: &ast::BinaryExpr<'src>,
+) -> Result<ExprId, CompileError> {
+    let eq_expr = eq_expr_from_ast(ctx, expr)?;
+    Ok(check_bool_int_eq(ctx, expr, eq_expr))
+}
+
+#[inline(never)]
+fn check_bool_int_eq<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    expr: &ast::BinaryExpr<'src>,
+    eq_expr: ExprId,
+) -> ExprId {
+    let (lhs, rhs) = match ctx.ir.get(eq_expr) {
+        Expr::Eq { lhs, rhs } => (*lhs, *rhs),
+        _ => unreachable!(),
+    };
+
+    let span = expr.span();
+    let lhs_span = expr.lhs.span();
+    let rhs_span = expr.rhs.span();
+
+    let lhs_expr = ctx.ir.get(lhs);
+    let rhs_expr = ctx.ir.get(rhs);
+
+    // Detect cases in which the equal operator is comparing a boolean
+    // expression with an integer constant (e.g: `pe.is_signed == 0`).
+    // This is quite common in YARA rules, it is accepted without
+    // errors, but a warning is raised.
+    let lhs_tv = lhs_expr.type_value();
+    let rhs_tv = rhs_expr.type_value();
+    let replacement = match (
+        &lhs_tv,
+        lhs_tv.try_as_const_i128(),
+        &rhs_tv,
+        rhs_tv.try_as_const_i128(),
+    ) {
+        (TypeValue::Bool { .. }, _, _, Some(0)) => Some((
+            ctx.ir.not(lhs),
+            format!("not {}", ctx.report_builder.get_snippet(lhs_span)),
+        )),
+        (_, Some(0), TypeValue::Bool { .. }, _) => Some((
+            ctx.ir.not(rhs),
+            format!("not {}", ctx.report_builder.get_snippet(rhs_span)),
+        )),
+        (TypeValue::Bool { .. }, _, _, Some(1)) => {
+            Some((lhs, ctx.report_builder.get_snippet(lhs_span)))
+        }
+        (_, Some(1), TypeValue::Bool { .. }, _) => {
+            Some((rhs, ctx.report_builder.get_snippet(rhs_span)))
+        }
+        _ => None,
+    };
+
+    if let Some((replacement_expr, replacement)) = replacement {
+        let code_loc = ctx.report_builder.span_to_code_loc(span);
+        let mut warning = warnings::BooleanIntegerComparison::build(
+            ctx.report_builder,
+            code_loc.clone(),
+        );
+
+        warning.report_mut().patch(code_loc, replacement);
+        ctx.warnings.add(|| warning);
+        replacement_expr
+    } else {
+        eq_expr
+    }
+}
+
+#[inline(never)]
+fn field_access_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    expr: &ast::NAryExpr<'src>,
+) -> Result<ExprId, CompileError> {
+    let mut operands = Vec::with_capacity(expr.operands.len());
+    // Iterate over all operands except the last one. These operands
+    // must be structures. For instance, in `foo.bar.baz`, `foo` and
+    // `bar` must be structures, while `baz` can be of any type. This
+    // will change in the future when other types can have methods.
+    for operand in expr.operands.iter().dropping_back(1) {
+        let expr = expr_from_ast(ctx, operand)?;
+        check_type(ctx, expr, operand.span(), &[Type::Struct])?;
+        operands.push(expr);
+        // The one-shot symbol table is set to the symbol table that
+        // corresponds to the type of the most recent expression. For
+        // instance, after parsing `foo`, the one-shot symbol table
+        // corresponds to the type of `foo`, so that `.bar` can be
+        // resolved in the next iteration of this loop.
+        ctx.one_shot_symbol_table =
+            ctx.ir.get(expr).type_value().symbol_table();
+    }
+
+    // Now process the last operand.
+    operands.push(expr_from_ast(ctx, expr.operands.last().unwrap())?);
+
+    Ok(ctx.ir.field_access(operands))
+}
+
+#[inline(never)]
+fn ident_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    ident: &ast::Ident<'src>,
+) -> Result<ExprId, CompileError> {
+    let symbol = ctx.lookup(ident)?;
+
+    // If the symbol is a structure field, and it has an ACL, check if
+    // the conditions imposed in the ACL are met. If the conditions are
+    // not met an error is raised.
+    if let Symbol::Field { acl: Some(ref acl), .. } = symbol {
+        for entry in acl {
+            // True if any of the features in the `accept_if` list is
+            // present in the compiler. If the list is empty it's also
+            // accepted.
+            let accepted = entry.accept_if.is_empty()
+                || entry
+                    .accept_if
+                    .iter()
+                    .any(|accepted| ctx.features.contains(accepted));
+
+            // True if any of the features in the `reject_if` list is
+            // present in the compiler.
+            let rejected = entry
+                .reject_if
+                .iter()
+                .any(|rejected| ctx.features.contains(rejected));
+
+            if !accepted || rejected {
+                return Err(CustomError::build(
+                    ctx.report_builder,
+                    entry.error_title.clone(),
+                    entry.error_label.clone(),
+                    ctx.report_builder.span_to_code_loc(ident.span()),
+                ));
+            }
+        }
+    }
+
+    match symbol {
+        // If the symbol is a deprecated field, raise the appropriate
+        // warning.
+        Symbol::Field { deprecation_notice: Some(ref notice), .. } => {
+            let code_loc = ctx.report_builder.span_to_code_loc(ident.span());
+
+            let mut warning = warnings::DeprecatedField::build(
+                ctx.report_builder,
+                ident.name.to_string(),
+                code_loc.clone(),
+                notice.text.clone(),
+            );
+
+            if let Some(replacement) = &notice.replacement {
+                warning
+                    .report_mut()
+                    .new_section(
+                        Level::HELP,
+                        notice.help.clone().unwrap_or(
+                            "apply the following changes".to_owned(),
+                        ),
+                    )
+                    .patch(code_loc, replacement);
+            }
+
+            ctx.warnings.add(|| warning);
+        }
+        // If the symbol is a global rule, raise a warning. A global
+        // rule should not be used in a rule condition.
+        Symbol::Rule { is_global: true, .. } => {
+            ctx.warnings.add(|| {
+                warnings::GlobalRuleMisuse::build(
+                    ctx.report_builder,
+                    ctx.report_builder.span_to_code_loc(ident.span()),
+                    Some("referencing a global rule in a condition is redundant, and may result in an unsatisfiable condition".to_string()),
+                )
+            });
+        }
+        _ => {}
+    }
+
+    Ok(ctx.ir.ident(symbol))
+}
+
+#[inline(never)]
+fn pattern_match_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    p: &ast::PatternMatch<'src>,
+) -> Result<ExprId, CompileError> {
+    let anchor = anchor_from_ast(ctx, &p.anchor)?;
+
+    Ok(match p.identifier.name {
+        "$" => {
+            // If the identifier is just `$`, and we are not inside a
+            // loop, that's an error.
+            if ctx.for_of_depth == 0 {
+                return Err(SyntaxError::build(
+                    ctx.report_builder,
+                    "this `$` is outside of the body of a `for .. of` statement".to_string(),
+                    ctx.report_builder.span_to_code_loc(p.identifier.span()),
+                ));
+            }
+            // If we are inside a loop, we don't know which is the
+            // PatternId because `$` refers to a different pattern on
+            // each iteration. In those cases the symbol table must
+            // contain an entry for `$`, corresponding to the variable
+            // that holds the current PatternId for the loop.
+            ctx.ir.pattern_match_var(
+                ctx.symbol_table.lookup("$").unwrap(),
+                anchor,
+            )
+        }
+        _ => {
+            let (pattern_idx, pattern) = ctx.get_pattern_mut(&p.identifier)?;
+
+            pattern.mark_as_used();
+
+            if !matches!(anchor, MatchAnchor::None) {
+                pattern.disallow_fast_scan();
+            }
+
+            ctx.ir.pattern_match(pattern_idx, anchor)
+        }
+    })
+}
+
+#[inline(never)]
+fn pattern_count_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    p: &ast::IdentWithRange<'src>,
+) -> Result<ExprId, CompileError> {
+    // If the identifier is just `#`, and we are not inside a loop,
+    // that's an error.
+    if p.identifier.name == "#" && ctx.for_of_depth == 0 {
+        return Err(SyntaxError::build(
+            ctx.report_builder,
+            "this `#` is outside of the body of a `for .. of` statement"
+                .to_string(),
+            ctx.report_builder.span_to_code_loc(p.identifier.span()),
+        ));
+    }
+    Ok(match (p.identifier.name, &p.range) {
+        // Cases where the identifier is `#`.
+        ("#", Some(range)) => {
+            let range = range_from_ast(ctx, range)?;
+            ctx.ir.pattern_count_var(
+                ctx.symbol_table.lookup("$").unwrap(),
+                Some(range),
+            )
+        }
+        ("#", None) => ctx
+            .ir
+            .pattern_count_var(ctx.symbol_table.lookup("$").unwrap(), None),
+        // Cases where the identifier is not `#`.
+        (_, Some(range)) => {
+            let range = range_from_ast(ctx, range)?;
+            let (pattern_idx, pattern) = ctx.get_pattern_mut(&p.identifier)?;
+            pattern.mark_as_used().disallow_fast_scan();
+            ctx.ir.pattern_count(pattern_idx, Some(range))
+        }
+        (_, None) => {
+            let (pattern_idx, pattern) = ctx.get_pattern_mut(&p.identifier)?;
+            pattern.mark_as_used();
+            ctx.ir.pattern_count(pattern_idx, None)
+        }
+    })
+}
+
+#[inline(never)]
+fn pattern_offset_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    p: &ast::IdentWithIndex<'src>,
+) -> Result<ExprId, CompileError> {
+    // If the identifier is just `@`, and we are not inside a loop,
+    // that's an error.
+    if p.identifier.name == "@" && ctx.for_of_depth == 0 {
+        return Err(SyntaxError::build(
+            ctx.report_builder,
+            "this `@` is outside of the body of a `for .. of` statement"
+                .to_string(),
+            ctx.report_builder.span_to_code_loc(p.identifier.span()),
+        ));
+    }
+    Ok(match (p.identifier.name, &p.index) {
+        // Cases where the identifier is `@`.
+        ("@", Some(index)) => {
+            let range = integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
+            ctx.ir.pattern_offset_var(
+                ctx.symbol_table.lookup("$").unwrap(),
+                Some(range),
+            )
+        }
+        ("@", None) => ctx
+            .ir
+            .pattern_offset_var(ctx.symbol_table.lookup("$").unwrap(), None),
+        // Cases where the identifier is not `@`.
+        (_, Some(index)) => {
+            let range = integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
+            let (pattern_idx, pattern) = ctx.get_pattern_mut(&p.identifier)?;
+            pattern.mark_as_used().disallow_fast_scan();
+            ctx.ir.pattern_offset(pattern_idx, Some(range))
+        }
+        (_, None) => {
+            let (pattern_idx, pattern) = ctx.get_pattern_mut(&p.identifier)?;
+            pattern.mark_as_used().disallow_fast_scan();
+            ctx.ir.pattern_offset(pattern_idx, None)
+        }
+    })
+}
+
+#[inline(never)]
+fn pattern_length_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    p: &ast::IdentWithIndex<'src>,
+) -> Result<ExprId, CompileError> {
+    // If the identifier is just `!`, and we are not inside a loop,
+    // that's an error.
+    if p.identifier.name == "!" && ctx.for_of_depth == 0 {
+        return Err(SyntaxError::build(
+            ctx.report_builder,
+            "this `!` is outside of the body of a `for .. of` statement"
+                .to_string(),
+            ctx.report_builder.span_to_code_loc(p.identifier.span()),
+        ));
+    }
+    Ok(match (p.identifier.name, &p.index) {
+        // Cases where the identifier is `!`.
+        ("!", Some(index)) => {
+            let index = integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
+            ctx.ir.pattern_length_var(
+                ctx.symbol_table.lookup("$").unwrap(),
+                Some(index),
+            )
+        }
+        ("!", None) => ctx
+            .ir
+            .pattern_length_var(ctx.symbol_table.lookup("$").unwrap(), None),
+        // Cases where the identifier is not `!`.
+        (_, Some(index)) => {
+            let index = integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
+            let (pattern_idx, pattern) = ctx.get_pattern_mut(&p.identifier)?;
+            pattern.mark_as_used().disallow_fast_scan();
+            ctx.ir.pattern_length(pattern_idx, Some(index))
+        }
+        (_, None) => {
+            let (pattern_idx, pattern) = ctx.get_pattern_mut(&p.identifier)?;
+            pattern.mark_as_used().disallow_fast_scan();
+            ctx.ir.pattern_length(pattern_idx, None)
+        }
+    })
+}
+
+#[inline(never)]
+fn lookup_expr_from_ast<'src>(
+    ctx: &mut CompileContext<'_, 'src>,
+    expr: &ast::Lookup<'src>,
+) -> Result<ExprId, CompileError> {
+    let primary = expr_from_ast(ctx, &expr.primary)?;
+
+    Ok(match ctx.ir.get(primary).type_value() {
+        TypeValue::Array(array) => {
+            let index = non_negative_integer_from_ast(ctx, &expr.index)?;
+            ctx.ir.lookup(array.deputy(), primary, index)
+        }
+        TypeValue::Map(map) => {
+            let (key_ty, deputy_value) = match map.borrow() {
+                Map::IntegerKeys { deputy: Some(value), .. } => {
+                    (Type::Integer, value)
+                }
+                Map::StringKeys { deputy: Some(value), .. } => {
+                    (Type::String, value)
+                }
                 _ => unreachable!(),
             };
 
-            let span = expr.span();
+            let index = expr_from_ast(ctx, &expr.index)?;
 
-            let lhs_span = expr.lhs.span();
-            let rhs_span = expr.rhs.span();
-
-            let lhs_expr = ctx.ir.get(lhs);
-            let rhs_expr = ctx.ir.get(rhs);
-
-            // Detect cases in which the equal operator is comparing a boolean
-            // expression with an integer constant (e.g: `pe.is_signed == 0`).
-            // This is quite common in YARA rules, it is accepted without
-            // errors, but a warning is raised.
-            let lhs_tv = lhs_expr.type_value();
-            let rhs_tv = rhs_expr.type_value();
-            let replacement = match (
-                &lhs_tv,
-                lhs_tv.try_as_const_i128(),
-                &rhs_tv,
-                rhs_tv.try_as_const_i128(),
-            ) {
-                (TypeValue::Bool { .. }, _, _, Some(0)) => Some((
-                    ctx.ir.not(lhs),
-                    format!(
-                        "not {}",
-                        ctx.report_builder.get_snippet(lhs_span)
-                    ),
-                )),
-                (_, Some(0), TypeValue::Bool { .. }, _) => Some((
-                    ctx.ir.not(rhs),
-                    format!(
-                        "not {}",
-                        ctx.report_builder.get_snippet(rhs_span)
-                    ),
-                )),
-                (TypeValue::Bool { .. }, _, _, Some(1)) => {
-                    Some((lhs, ctx.report_builder.get_snippet(lhs_span)))
-                }
-                (_, Some(1), TypeValue::Bool { .. }, _) => {
-                    Some((rhs, ctx.report_builder.get_snippet(rhs_span)))
-                }
-                _ => None,
-            };
-
-            if let Some((replacement_expr, replacement)) = replacement {
-                let code_loc = ctx.report_builder.span_to_code_loc(span);
-                let mut warning = warnings::BooleanIntegerComparison::build(
-                    ctx.report_builder,
-                    code_loc.clone(),
-                );
-
-                warning.report_mut().patch(code_loc, replacement);
-                ctx.warnings.add(|| warning);
-                replacement_expr
-            } else {
-                eq_expr
-            }
+            // The type of the key/index expression should correspond
+            // with the type of the map's keys.
+            check_type(ctx, index, expr.index.span(), &[key_ty])?;
+            ctx.ir.lookup(deputy_value.clone(), primary, index)
         }
-        ast::Expr::Ne(expr) => ne_expr_from_ast(ctx, expr)?,
-        ast::Expr::Gt(expr) => gt_expr_from_ast(ctx, expr)?,
-        ast::Expr::Ge(expr) => ge_expr_from_ast(ctx, expr)?,
-        ast::Expr::Lt(expr) => lt_expr_from_ast(ctx, expr)?,
-        ast::Expr::Le(expr) => le_expr_from_ast(ctx, expr)?,
-
-        // String operations
-        ast::Expr::Contains(expr) => contains_expr_from_ast(ctx, expr)?,
-        ast::Expr::IContains(expr) => icontains_expr_from_ast(ctx, expr)?,
-        ast::Expr::StartsWith(expr) => startswith_expr_from_ast(ctx, expr)?,
-        ast::Expr::IStartsWith(expr) => istartswith_expr_from_ast(ctx, expr)?,
-        ast::Expr::EndsWith(expr) => endswith_expr_from_ast(ctx, expr)?,
-        ast::Expr::IEndsWith(expr) => iendswith_expr_from_ast(ctx, expr)?,
-        ast::Expr::IEquals(expr) => iequals_expr_from_ast(ctx, expr)?,
-        ast::Expr::Matches(expr) => matches_expr_from_ast(ctx, expr)?,
-        ast::Expr::Of(of) => of_expr_from_ast(ctx, of)?,
-        ast::Expr::ForOf(for_of) => for_of_expr_from_ast(ctx, for_of)?,
-        ast::Expr::ForIn(for_in) => for_in_expr_from_ast(ctx, for_in)?,
-        ast::Expr::With(with) => with_expr_from_ast(ctx, with)?,
-        ast::Expr::FuncCall(func_call) => func_call_from_ast(ctx, func_call)?,
-
-        ast::Expr::FieldAccess(expr) => {
-            let mut operands = Vec::with_capacity(expr.operands.len());
-            // Iterate over all operands except the last one. These operands
-            // must be structures. For instance, in `foo.bar.baz`, `foo` and
-            // `bar` must be structures, while `baz` can be of any type. This
-            // will change in the future when other types can have methods.
-            for operand in expr.operands.iter().dropping_back(1) {
-                let expr = expr_from_ast(ctx, operand)?;
-                check_type(ctx, expr, operand.span(), &[Type::Struct])?;
-                operands.push(expr);
-                // The one-shot symbol table is set to the symbol table that
-                // corresponds to the type of the most recent expression. For
-                // instance, after parsing `foo`, the one-shot symbol table
-                // corresponds to the type of `foo`, so that `.bar` can be
-                // resolved in the next iteration of this loop.
-                ctx.one_shot_symbol_table =
-                    ctx.ir.get(expr).type_value().symbol_table();
-            }
-
-            // Now process the last operand.
-            operands.push(expr_from_ast(ctx, expr.operands.last().unwrap())?);
-
-            ctx.ir.field_access(operands)
+        type_value => {
+            return Err(WrongType::build(
+                ctx.report_builder,
+                format!("`{}` or `{}`", Type::Array, Type::Map),
+                format!("`{}`", type_value.ty()),
+                ctx.report_builder.span_to_code_loc(expr.primary.span()),
+                None,
+            ));
         }
-
-        ast::Expr::Ident(ident) => {
-            let symbol = ctx.lookup(ident)?;
-
-            // If the symbol is a structure field, and it has an ACL, check if
-            // the conditions imposed in the ACL are met. If the conditions are
-            // not met an error is raised.
-            if let Symbol::Field { acl: Some(ref acl), .. } = symbol {
-                for entry in acl {
-                    // True if any of the features in the `accept_if` list is
-                    // present in the compiler. If the list is empty it's also
-                    // accepted.
-                    let accepted = entry.accept_if.is_empty()
-                        || entry
-                            .accept_if
-                            .iter()
-                            .any(|accepted| ctx.features.contains(accepted));
-
-                    // True if any of the features in the `reject_if` list is
-                    // present in the compiler.
-                    let rejected = entry
-                        .reject_if
-                        .iter()
-                        .any(|rejected| ctx.features.contains(rejected));
-
-                    if !accepted || rejected {
-                        return Err(CustomError::build(
-                            ctx.report_builder,
-                            entry.error_title.clone(),
-                            entry.error_label.clone(),
-                            ctx.report_builder.span_to_code_loc(ident.span()),
-                        ));
-                    }
-                }
-            }
-
-            match symbol {
-                // If the symbol is a deprecated field, raise the appropriate
-                // warning.
-                Symbol::Field {
-                    deprecation_notice: Some(ref notice), ..
-                } => {
-                    let code_loc =
-                        ctx.report_builder.span_to_code_loc(ident.span());
-
-                    let mut warning = warnings::DeprecatedField::build(
-                        ctx.report_builder,
-                        ident.name.to_string(),
-                        code_loc.clone(),
-                        notice.text.clone(),
-                    );
-
-                    if let Some(replacement) = &notice.replacement {
-                        warning
-                            .report_mut()
-                            .new_section(
-                                Level::HELP,
-                                notice.help.clone().unwrap_or(
-                                    "apply the following changes".to_owned(),
-                                ),
-                            )
-                            .patch(code_loc, replacement);
-                    }
-
-                    ctx.warnings.add(|| warning);
-                }
-                // If the symbol is a global rule, raise a warning. A global
-                // rule should not be used in a rule condition.
-                Symbol::Rule { is_global: true, .. } => {
-                    ctx.warnings.add(|| {
-                        warnings::GlobalRuleMisuse::build(
-                            ctx.report_builder,
-                            ctx.report_builder.span_to_code_loc(ident.span()),
-                            Some("referencing a global rule in a condition is redundant, and may result in an unsatisfiable condition".to_string()),
-                        )
-                    });
-                }
-                _ => {}
-            }
-
-            ctx.ir.ident(symbol)
-        }
-
-        ast::Expr::PatternMatch(p) => {
-            let anchor = anchor_from_ast(ctx, &p.anchor)?;
-
-            match p.identifier.name {
-                "$" => {
-                    // If the identifier is just `$`, and we are not inside a
-                    // loop, that's an error.
-                    if ctx.for_of_depth == 0 {
-                        return Err(SyntaxError::build(
-                            ctx.report_builder,
-                            "this `$` is outside of the body of a `for .. of` statement".to_string(),
-                            ctx.report_builder.span_to_code_loc(p.identifier.span()),
-                        ));
-                    }
-                    // If we are inside a loop, we don't know which is the
-                    // PatternId because `$` refers to a different pattern on
-                    // each iteration. In those cases the symbol table must
-                    // contain an entry for `$`, corresponding to the variable
-                    // that holds the current PatternId for the loop.
-                    ctx.ir.pattern_match_var(
-                        ctx.symbol_table.lookup("$").unwrap(),
-                        anchor,
-                    )
-                }
-                _ => {
-                    let (pattern_idx, pattern) =
-                        ctx.get_pattern_mut(&p.identifier)?;
-
-                    pattern.mark_as_used();
-
-                    if !matches!(anchor, MatchAnchor::None) {
-                        pattern.disallow_fast_scan();
-                    }
-
-                    ctx.ir.pattern_match(pattern_idx, anchor)
-                }
-            }
-        }
-
-        ast::Expr::PatternCount(p) => {
-            // If the identifier is just `#`, and we are not inside a loop,
-            // that's an error.
-            if p.identifier.name == "#" && ctx.for_of_depth == 0 {
-                return Err(SyntaxError::build(
-                    ctx.report_builder,
-                    "this `#` is outside of the body of a `for .. of` statement".to_string(),
-                    ctx.report_builder.span_to_code_loc(p.identifier.span()),
-                ));
-            }
-            match (p.identifier.name, &p.range) {
-                // Cases where the identifier is `#`.
-                ("#", Some(range)) => {
-                    let range = range_from_ast(ctx, range)?;
-                    ctx.ir.pattern_count_var(
-                        ctx.symbol_table.lookup("$").unwrap(),
-                        Some(range),
-                    )
-                }
-                ("#", None) => ctx.ir.pattern_count_var(
-                    ctx.symbol_table.lookup("$").unwrap(),
-                    None,
-                ),
-                // Cases where the identifier is not `#`.
-                (_, Some(range)) => {
-                    let range = range_from_ast(ctx, range)?;
-                    let (pattern_idx, pattern) =
-                        ctx.get_pattern_mut(&p.identifier)?;
-                    pattern.mark_as_used().disallow_fast_scan();
-                    ctx.ir.pattern_count(pattern_idx, Some(range))
-                }
-                (_, None) => {
-                    let (pattern_idx, pattern) =
-                        ctx.get_pattern_mut(&p.identifier)?;
-                    pattern.mark_as_used();
-                    ctx.ir.pattern_count(pattern_idx, None)
-                }
-            }
-        }
-
-        ast::Expr::PatternOffset(p) => {
-            // If the identifier is just `@`, and we are not inside a loop,
-            // that's an error.
-            if p.identifier.name == "@" && ctx.for_of_depth == 0 {
-                return Err(SyntaxError::build(
-                    ctx.report_builder,
-                    "this `@` is outside of the body of a `for .. of` statement".to_string(),
-                    ctx.report_builder.span_to_code_loc(p.identifier.span()),
-                ));
-            }
-            match (p.identifier.name, &p.index) {
-                // Cases where the identifier is `@`.
-                ("@", Some(index)) => {
-                    let range =
-                        integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
-                    ctx.ir.pattern_offset_var(
-                        ctx.symbol_table.lookup("$").unwrap(),
-                        Some(range),
-                    )
-                }
-                ("@", None) => ctx.ir.pattern_offset_var(
-                    ctx.symbol_table.lookup("$").unwrap(),
-                    None,
-                ),
-                // Cases where the identifier is not `@`.
-                (_, Some(index)) => {
-                    let range =
-                        integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
-                    let (pattern_idx, pattern) =
-                        ctx.get_pattern_mut(&p.identifier)?;
-                    pattern.mark_as_used().disallow_fast_scan();
-                    ctx.ir.pattern_offset(pattern_idx, Some(range))
-                }
-                (_, None) => {
-                    let (pattern_idx, pattern) =
-                        ctx.get_pattern_mut(&p.identifier)?;
-                    pattern.mark_as_used().disallow_fast_scan();
-                    ctx.ir.pattern_offset(pattern_idx, None)
-                }
-            }
-        }
-
-        ast::Expr::PatternLength(p) => {
-            // If the identifier is just `!`, and we are not inside a loop,
-            // that's an error.
-            if p.identifier.name == "!" && ctx.for_of_depth == 0 {
-                return Err(SyntaxError::build(
-                    ctx.report_builder,
-                    "this `!` is outside of the body of a `for .. of` statement".to_string(),
-                    ctx.report_builder.span_to_code_loc(p.identifier.span()),
-                ));
-            }
-            match (p.identifier.name, &p.index) {
-                // Cases where the identifier is `!`.
-                ("!", Some(index)) => {
-                    let index =
-                        integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
-                    ctx.ir.pattern_length_var(
-                        ctx.symbol_table.lookup("$").unwrap(),
-                        Some(index),
-                    )
-                }
-                ("!", None) => ctx.ir.pattern_length_var(
-                    ctx.symbol_table.lookup("$").unwrap(),
-                    None,
-                ),
-                // Cases where the identifier is not `!`.
-                (_, Some(index)) => {
-                    let index =
-                        integer_in_range_from_ast(ctx, index, 1..=i64::MAX)?;
-                    let (pattern_idx, pattern) =
-                        ctx.get_pattern_mut(&p.identifier)?;
-                    pattern.mark_as_used().disallow_fast_scan();
-                    ctx.ir.pattern_length(pattern_idx, Some(index))
-                }
-                (_, None) => {
-                    let (pattern_idx, pattern) =
-                        ctx.get_pattern_mut(&p.identifier)?;
-                    pattern.mark_as_used().disallow_fast_scan();
-                    ctx.ir.pattern_length(pattern_idx, None)
-                }
-            }
-        }
-
-        ast::Expr::Lookup(expr) => {
-            let primary = expr_from_ast(ctx, &expr.primary)?;
-
-            match ctx.ir.get(primary).type_value() {
-                TypeValue::Array(array) => {
-                    let index =
-                        non_negative_integer_from_ast(ctx, &expr.index)?;
-                    ctx.ir.lookup(array.deputy(), primary, index)
-                }
-                TypeValue::Map(map) => {
-                    let (key_ty, deputy_value) = match map.borrow() {
-                        Map::IntegerKeys { deputy: Some(value), .. } => {
-                            (Type::Integer, value)
-                        }
-                        Map::StringKeys { deputy: Some(value), .. } => {
-                            (Type::String, value)
-                        }
-                        _ => unreachable!(),
-                    };
-
-                    let index = expr_from_ast(ctx, &expr.index)?;
-
-                    // The type of the key/index expression should correspond
-                    // with the type of the map's keys.
-                    check_type(ctx, index, expr.index.span(), &[key_ty])?;
-                    ctx.ir.lookup(deputy_value.clone(), primary, index)
-                }
-                type_value => {
-                    return Err(WrongType::build(
-                        ctx.report_builder,
-                        format!("`{}` or `{}`", Type::Array, Type::Map),
-                        format!("`{}`", type_value.ty()),
-                        ctx.report_builder
-                            .span_to_code_loc(expr.primary.span()),
-                        None,
-                    ));
-                }
-            }
-        }
-    };
-
-    Ok(expr)
+    })
 }
 
 pub(in crate::compiler) fn rule_condition_from_ast<'src>(
@@ -1757,7 +1791,20 @@ fn with_expr_from_ast<'src>(
                 .insert(item.identifier.name, Symbol::Func(func.clone()));
         } else {
             let var = stack_frame.new_var(type_value.ty());
-            declarations.push((var, expr));
+            // Structures whose fields are all resolved at compile time (enums
+            // and enum-only namespaces when constant folding is enabled, and
+            // function-only namespaces like `cuckoo.network`) may not exist at
+            // scan time, so their initializer must not be evaluated at runtime.
+            // Every access through the variable is resolved at compile time,
+            // so the runtime value of the variable itself is never read.
+            let is_compile_time_only = matches!(
+                &type_value,
+                TypeValue::Struct(s)
+                    if s.is_compile_time_only(ctx.ir.constant_folding)
+            );
+            if !is_compile_time_only {
+                declarations.push((var, expr));
+            }
             symbols
                 .borrow_mut()
                 .insert(item.identifier.name, Symbol::Var { var, type_value });
@@ -2279,141 +2326,229 @@ fn check_unintended_patterns_in_sets<'src>(
     ctx: &mut CompileContext<'_, 'src>,
     condition: &'src ast::Expr<'src>,
 ) {
+    if ctx.current_rule_patterns.is_empty() {
+        return;
+    }
+
     // Decompose condition AST into DNF execution paths (conjunctive branches).
     let Some(conjunctive_branches) = ConjunctiveBranches::from_expr(condition)
     else {
         return;
     };
-    let mut reported = std::collections::HashSet::new();
+
+    let mut reported = HashSet::new();
+
+    // Built lazily on the first branch that contains a wildcard pattern set
+    // so rules without wildcard sets avoid allocating, sorting, or hashing.
+    let mut patterns = Vec::new();
+    let mut longer_sets = Vec::new();
+    let mut wildcard_sets = IndexMap::new();
+    let mut explicit_patterns = HashMap::new();
 
     for branch in conjunctive_branches.branches() {
-        let mut explicit_patterns = Vec::new();
-        let mut wildcard_pattern_sets = Vec::new();
+        if !collect_branch_pattern_uses(
+            branch,
+            &mut wildcard_sets,
+            &mut explicit_patterns,
+        ) {
+            continue;
+        }
 
-        // Extract explicit pattern presence checks and wildcard pattern sets
-        // active within this specific conjunctive branch.
-        for expr in branch.exprs() {
-            match expr {
-                // Direct pattern match (e.g. `$s1` or `$s1 at 100`).
-                ast::Expr::PatternMatch(pm)
-                    if !pm.identifier.name.is_empty() =>
-                {
-                    explicit_patterns
-                        .push((pm.identifier.name, pm.identifier.span()));
-                }
-                // Pattern set in `of` expressions (e.g. `1 of ($s1, $s*)`).
-                ast::Expr::Of(of) => {
-                    if let ast::OfItems::PatternSet(ast::PatternSet::Set(
-                        set,
-                    )) = &of.items
-                    {
-                        for item in set {
-                            if item.wildcard {
-                                wildcard_pattern_sets
-                                    .push((item.identifier, item.span()));
-                            } else {
-                                explicit_patterns
-                                    .push((item.identifier, item.span()));
-                            }
-                        }
+        // Identifiers of the rule's patterns in lexicographical order, each
+        // with the index of the first pattern that has it. Identifiers with
+        // the same prefix are contiguous, so patterns covered by a wildcard
+        // set are located with binary search instead of scanning all patterns.
+        if patterns.is_empty() {
+            patterns = ctx
+                .current_rule_patterns
+                .iter()
+                .enumerate()
+                .map(|(idx, pattern)| (pattern.identifier().name, idx))
+                .collect();
+            patterns.sort_unstable();
+            patterns.dedup_by_key(|(name, _)| *name);
+            longer_sets.resize(patterns.len(), None);
+        } else {
+            longer_sets.fill(None);
+        }
+
+        // Visit wildcard sets from longest prefix to shortest. When visiting
+        // `s1`, `longer_sets[i]` holds the earliest set in the branch with a
+        // longer prefix that also matches `patterns[i]`, avoiding a linear
+        // rescan of all sets.
+        let mut unintended = Vec::new();
+
+        for (set_idx, s1) in wildcard_sets
+            .keys()
+            .enumerate()
+            .sorted_by_key(|(_, s1)| Reverse(s1.len()))
+        {
+            let start = patterns.partition_point(|(pat, _)| pat < s1);
+
+            for ((pat, pat_idx), longer_set) in patterns[start..]
+                .iter()
+                .zip(&mut longer_sets[start..])
+                .take_while(|((pat, _), _)| pat.starts_with(s1))
+            {
+                if !reported.contains(&(*pat_idx, *s1)) {
+                    let other_use =
+                        if let Some(span2) = explicit_patterns.get(pat) {
+                            Some((None, span2))
+                        } else {
+                            longer_set
+                                .and_then(|idx| wildcard_sets.get_index(idx))
+                                .map(|(s2, span2)| (Some(*s2), span2))
+                        };
+
+                    if let Some((s2, span2)) = other_use {
+                        unintended.push((set_idx, *pat_idx, *pat, s2, span2));
                     }
                 }
-                // Pattern set in `for ... of` loops.
-                ast::Expr::ForOf(for_of) => {
-                    if let ast::PatternSet::Set(set) = &for_of.pattern_set {
-                        for item in set {
-                            if item.wildcard {
-                                wildcard_pattern_sets
-                                    .push((item.identifier, item.span()));
-                            } else {
-                                explicit_patterns
-                                    .push((item.identifier, item.span()));
-                            }
-                        }
-                    }
-                }
-                _ => {}
+
+                *longer_set =
+                    Some(longer_set.map_or(set_idx, |idx| idx.min(set_idx)));
             }
         }
 
-        // For each wildcard pattern set in this branch, check if any rule
-        // pattern matching the set's prefix is also explicitly used in the
-        // same branch, or matched by a longer (more specific) prefix set.
-        for (s1, span1) in &wildcard_pattern_sets {
-            for pattern in ctx.current_rule_patterns.iter() {
-                let pat = pattern.identifier().name;
-                if pat.starts_with(s1) {
-                    let (label1, span1, label2, span2) =
-                        if let Some((_, span2)) = explicit_patterns
-                            .iter()
-                            .find(|(name, _)| *name == pat)
-                        {
-                            if span1.start() < span2.start() {
-                                (
-                                    format!("`{pat}` is included in `{s1}*`"),
-                                    span1,
-                                    format!("`{pat}` is also used here"),
-                                    span2,
-                                )
-                            } else {
-                                (
-                                    format!("`{pat}` is used here"),
-                                    span2,
-                                    format!(
-                                        "`{pat}` is also included in `{s1}*`"
-                                    ),
-                                    span1,
-                                )
-                            }
-                        } else if let Some((s2, span2)) = wildcard_pattern_sets
-                            .iter()
-                            .find(|(prefix2, _)| {
-                                prefix2.len() > s1.len()
-                                    && pat.starts_with(prefix2)
-                            })
-                        {
-                            if span1.start() < span2.start() {
-                                (
-                                    format!("`{pat}` is included in `{s1}*`"),
-                                    span1,
-                                    format!(
-                                        "`{pat}` is also included in `{s2}*`"
-                                    ),
-                                    span2,
-                                )
-                            } else {
-                                (
-                                    format!("`{pat}` is included in `{s2}*`"),
-                                    span2,
-                                    format!(
-                                        "`{pat}` is also included in `{s1}*`"
-                                    ),
-                                    span1,
-                                )
-                            }
-                        } else {
-                            continue;
-                        };
+        // Raise warnings in the order sets appear in the branch, and patterns
+        // appear in the rule.
+        unintended.sort_unstable_by_key(|(set_idx, pat_idx, ..)| {
+            (*set_idx, *pat_idx)
+        });
 
-                    if reported.insert((pat, span1.clone())) {
-                        ctx.warnings.add(|| {
-                            warnings::UnintendedPatternInSet::build(
-                                ctx.report_builder,
-                                pat.to_string(),
-                                format!("{s1}*"),
-                                label1,
-                                ctx.report_builder
-                                    .span_to_code_loc(span1.clone()),
-                                label2,
-                                ctx.report_builder
-                                    .span_to_code_loc(span2.clone()),
-                            )
-                        });
-                    }
-                }
+        for (set_idx, pat_idx, pat, other_prefix, other_span) in unintended {
+            let (set_prefix, set_span) =
+                wildcard_sets.get_index(set_idx).unwrap();
+
+            // Branches usually share expressions; report each
+            // (pattern, wildcard set) overlap only once.
+            if reported.insert((pat_idx, *set_prefix)) {
+                emit_unintended_pattern_warning(
+                    ctx,
+                    pat,
+                    set_prefix,
+                    set_span,
+                    other_prefix,
+                    other_span,
+                );
             }
         }
     }
+}
+
+/// Returns the explicit pattern set items of an `of` or `for ... of`
+/// expression, or an empty slice otherwise.
+fn pattern_set_items<'src>(
+    expr: &'src ast::Expr<'src>,
+) -> &'src [ast::PatternSetItem<'src>] {
+    match expr {
+        ast::Expr::Of(of) => match &of.items {
+            ast::OfItems::PatternSet(ast::PatternSet::Set(set)) => set,
+            _ => &[],
+        },
+        ast::Expr::ForOf(for_of) => match &for_of.pattern_set {
+            ast::PatternSet::Set(set) => set,
+            _ => &[],
+        },
+        _ => &[],
+    }
+}
+
+/// Populates `wildcard_sets` and `explicit_patterns` with the first occurrence
+/// of each item in `branch`.
+///
+/// Returns `false` (without populating `explicit_patterns`) if `branch` has no
+/// wildcard pattern sets.
+fn collect_branch_pattern_uses<'src>(
+    branch: &ConjunctiveBranch<'src>,
+    wildcard_sets: &mut IndexMap<&'src str, Span>,
+    explicit_patterns: &mut HashMap<&'src str, Span>,
+) -> bool {
+    wildcard_sets.clear();
+    for expr in branch.exprs() {
+        for item in pattern_set_items(expr) {
+            if item.wildcard {
+                wildcard_sets
+                    .entry(item.identifier)
+                    .or_insert_with(|| item.span());
+            }
+        }
+    }
+
+    if wildcard_sets.is_empty() {
+        return false;
+    }
+
+    explicit_patterns.clear();
+    for expr in branch.exprs() {
+        if let ast::Expr::PatternMatch(pm) = expr
+            && !pm.identifier.name.is_empty()
+        {
+            explicit_patterns
+                .entry(pm.identifier.name)
+                .or_insert_with(|| pm.identifier.span());
+        }
+        for item in pattern_set_items(expr) {
+            if !item.wildcard {
+                explicit_patterns
+                    .entry(item.identifier)
+                    .or_insert_with(|| item.span());
+            }
+        }
+    }
+
+    true
+}
+
+/// Emits an `unintended_pattern_in_set` warning with labels ordered by source
+/// position.
+fn emit_unintended_pattern_warning(
+    ctx: &mut CompileContext<'_, '_>,
+    pat: &str,
+    set_prefix: &str,
+    set_span: &Span,
+    other_prefix: Option<&str>,
+    other_span: &Span,
+) {
+    let (first_label, first_span, second_label, second_span) =
+        match (other_prefix, set_span.start() < other_span.start()) {
+            (None, true) => (
+                format!("`{pat}` is included in `{set_prefix}*`"),
+                set_span,
+                format!("`{pat}` is also used here"),
+                other_span,
+            ),
+            (None, false) => (
+                format!("`{pat}` is used here"),
+                other_span,
+                format!("`{pat}` is also included in `{set_prefix}*`"),
+                set_span,
+            ),
+            (Some(other), true) => (
+                format!("`{pat}` is included in `{set_prefix}*`"),
+                set_span,
+                format!("`{pat}` is also included in `{other}*`"),
+                other_span,
+            ),
+            (Some(other), false) => (
+                format!("`{pat}` is included in `{other}*`"),
+                other_span,
+                format!("`{pat}` is also included in `{set_prefix}*`"),
+                set_span,
+            ),
+        };
+
+    ctx.warnings.add(|| {
+        warnings::UnintendedPatternInSet::build(
+            ctx.report_builder,
+            pat.to_string(),
+            format!("{set_prefix}*"),
+            first_label,
+            ctx.report_builder.span_to_code_loc(first_span.clone()),
+            second_label,
+            ctx.report_builder.span_to_code_loc(second_span.clone()),
+        )
+    });
 }
 
 fn func_call_from_ast<'src>(

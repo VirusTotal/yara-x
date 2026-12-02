@@ -27,7 +27,7 @@ fn serialization() {
     // `DecodeError`.
     let mut data = Vec::new();
     data.extend(b"YARA-X\0\0");
-    data.extend(13u32.to_le_bytes());
+    data.extend(14u32.to_le_bytes());
     data.extend(b"foo");
 
     assert!(matches!(
@@ -1057,6 +1057,8 @@ fn banned_modules() {
                 r#"
             import "test_proto2"
             rule test { condition: test_proto2.int32_zero == 0}
+            rule test_dep { condition: test }
+            rule always_true { condition: true }
             "#,
             )
             .expect_err("expected error")
@@ -1070,8 +1072,41 @@ fn banned_modules() {
 
     // The only error should be the error about the use of a banned module,
     // the condition `test_proto2.int32_zero == 0` should not produce any
-    // error.
+    // error, nor the rule that depends on rule `test`.
     assert_eq!(compiler.errors().len(), 1);
+
+    // However, the rules that depend on the banned module are ignored due
+    // to the error produced by the import statement.
+    let ignored: Vec<_> = compiler.ignored_rules().collect();
+    assert_eq!(
+        ignored,
+        vec![
+            ("test", IgnoredRuleReason::CompileError(&compiler.errors()[0])),
+            (
+                "test_dep",
+                IgnoredRuleReason::CompileError(&compiler.errors()[0])
+            ),
+        ]
+    );
+
+    // The failed import must not make the banned module available to rules
+    // added later to the same namespace.
+    assert_eq!(
+        compiler
+            .add_source(
+                r#"rule test { condition: test_proto2.int32_zero == 0}"#
+            )
+            .expect_err("expected error")
+            .code(),
+        "E009"
+    );
+
+    let rules = compiler.build();
+
+    // Only the rule that doesn't depend on the banned module is compiled,
+    // and the banned module is not imported by the rules.
+    assert_eq!(rules.iter().len(), 1);
+    assert_eq!(rules.imports().count(), 0);
 }
 
 #[test]
@@ -1569,6 +1604,41 @@ condition:
 }
 
 #[test]
+fn nesting_limit() {
+    // The parser accepts conditions where expressions are nested up to 100
+    // levels deep. The passes that recurse once per level (AST-to-IR and code
+    // emission) must handle the deepest accepted conditions without
+    // overflowing the stack — even on a 2 MiB test thread in dev builds and
+    // with a nested regexp at the bottom.
+    let src = format!(
+        "rule test {{ condition: filesize{} == 0 }}",
+        " | filesize".repeat(98)
+    );
+    assert!(Compiler::new().add_source(src.as_str()).is_ok());
+
+    let regexp = format!("/{}c{}/", "(a|".repeat(82), ")?".repeat(82));
+    let src = format!(
+        "rule test {{ condition: \"a\" matches {}{} }}",
+        regexp,
+        " == 1".repeat(98)
+    );
+    assert!(Compiler::new().add_source(src.as_str()).is_ok());
+
+    // One level past `MAX_AST_DEPTH` is rejected cleanly.
+    let src = format!(
+        "rule test {{ condition: filesize{} == 0 }}",
+        " | filesize".repeat(99)
+    );
+    assert!(
+        Compiler::new()
+            .add_source(src.as_str())
+            .unwrap_err()
+            .to_string()
+            .contains("nesting limit reached")
+    );
+}
+
+#[test]
 fn utf8_errors() {
     let mut src =
         "rule test {condition: true}".to_string().as_bytes().to_vec();
@@ -1776,6 +1846,97 @@ fn test_include_outside_include_dir() {
         .to_string();
 
     assert!(err.contains("error[E043]: include file not found"));
+}
+
+#[test]
+fn test_include_existence_outside_include_dir() {
+    let abs_existing = std::path::Path::new(
+        "src/compiler/tests/testdata/includes/included_ok.yar",
+    )
+    .canonicalize()
+    .unwrap();
+    let abs_missing = abs_existing.with_file_name("non_existing.yar");
+    let long_name = "a".repeat(300);
+
+    // Resolution errors outside the include directory (such as ENOTDIR when
+    // treating a file as a directory, or ENAMETOOLONG inside an existing
+    // directory) must all report E043 instead of leaking existence via E042.
+    let probes = [
+        "../included_ok.yar/x".to_string(),
+        "../non_existing.yar/x".to_string(),
+        format!("{}/x", abs_existing.to_str().unwrap().replace('\\', "/")),
+        format!("{}/x", abs_missing.to_str().unwrap().replace('\\', "/")),
+        format!("../b/{long_name}"),
+        format!("../non_existing/{long_name}"),
+    ];
+
+    for path in &probes {
+        let mut compiler = Compiler::new();
+        let err = compiler
+            .add_include_dir("src/compiler/tests/testdata/includes/a")
+            .add_source(format!(r#"include "{path}""#).as_str())
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("error[E043]: include file not found"));
+        assert!(err.contains(&format!(
+            "`{path}` not found in any of the include directories"
+        )));
+    }
+
+    // `..` components that stay inside an include directory, or climb strictly
+    // through ancestors back into an include directory, remain allowed.
+    for path in [
+        "a/../b/../included_ok.yar",
+        "a/../../includes/included_ok.yar",
+        "a/../../includes/b/../included_ok.yar",
+    ] {
+        let mut compiler = Compiler::new();
+        compiler
+            .add_include_dir("src/compiler/tests/testdata/includes")
+            .add_source(format!(r#"include "{path}""#).as_str())
+            .unwrap();
+    }
+
+    // Traversing from one include directory into a sibling include directory
+    // (`a/a.yar` includes `../b/b.yar`) still works; it only stops when `b.yar`
+    // tries to include `../included_ok.yar`, which is outside both roots.
+    let mut compiler = Compiler::new();
+    let err = compiler
+        .add_include_dir("src/compiler/tests/testdata/includes/a")
+        .add_include_dir("src/compiler/tests/testdata/includes/b")
+        .add_source(r#"include "a.yar""#)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("error[E043]: include file not found"));
+    assert!(err.contains(
+        "`../included_ok.yar` not found in any of the include directories"
+    ));
+
+    // Descending into a directory outside every include root (`includes/b`)
+    // and returning with `..` must fail with E043 whether or not `includes/b`
+    // exists, even when ending at the include directory itself (which would
+    // otherwise produce E042 "included file is not a regular file"). On Windows
+    // `..` is collapsed lexically without checking the filesystem.
+    #[cfg(unix)]
+    for path in [
+        "../b/../a/a.yar",
+        "../non_existing/../a/a.yar",
+        "../b/../a",
+        "../non_existing/../a",
+    ] {
+        let mut compiler = Compiler::new();
+        let err = compiler
+            .add_include_dir("src/compiler/tests/testdata/includes/a")
+            .add_source(format!(r#"include "{path}""#).as_str())
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("error[E043]: include file not found"));
+        assert!(err.contains(&format!(
+            "`{path}` not found in any of the include directories"
+        )));
+    }
 }
 
 #[test]
@@ -3062,4 +3223,96 @@ fn test_regexp_empty_capture_and_nullable_repetitions() {
     .unwrap();
     let mut scanner = Scanner::new(&rules);
     assert_eq!(scanner.scan(b"").unwrap().matching_rules().len(), 1);
+}
+
+#[test]
+fn test_too_many_atoms() {
+    use crate::errors::CompileError;
+
+    // 1. Single rule with multiple regexps exceeding the atom limit is
+    //    rejected and rolled back, leaving the compiler usable.
+    let mut compiler = Compiler::new();
+    compiler.max_atoms(100);
+    compiler
+        .add_source(r#"rule before { strings: $a = "wxyz" condition: $a }"#)
+        .unwrap();
+
+    // Each regexp yields 4 * 4 = 16 atoms; 7 regexps yield 112 atoms (> 100).
+    let mut src = String::from("rule too_many_regexps { strings:\n");
+    for n in 1..=7 {
+        src.push_str(&format!("$ = /[a-d][a-d].{{{n}}}/s\n"));
+    }
+    src.push_str("condition: any of them }");
+
+    let err = compiler.add_source(src.as_str()).unwrap_err();
+    assert!(matches!(err, CompileError::TooManyAtoms(_)), "{err}");
+
+    // 2. Single rule with `xor` text string (256 atoms) exceeding the limit.
+    let err = compiler
+        .add_source(
+            r#"rule too_many_xor { strings: $a = "wxyz" xor condition: $a }"#,
+        )
+        .unwrap_err();
+    assert!(matches!(err, CompileError::TooManyAtoms(_)), "{err}");
+
+    // 3. Single chained regexp exceeding the limit stops early and rolls back.
+    let err = compiler
+        .add_source(
+            r#"rule too_many_chained {
+                strings:
+                    $a = /[a-d][a-d].*[a-d][a-d].*[a-d][a-d].*[a-d][a-d].*[a-d][a-d].*[a-d][a-d].*[a-d][a-d]/s
+                condition:
+                    $a
+            }"#,
+        )
+        .unwrap_err();
+    assert!(matches!(err, CompileError::TooManyAtoms(_)), "{err}");
+
+    // 4. Single alternation of literals exceeding the limit rolls back.
+    let mut alt = String::from("rule too_many_alt { strings: $a = /");
+    for i in 0..105 {
+        if i > 0 {
+            alt.push('|');
+        }
+        alt.push_str(&format!("lit{i:03}"));
+    }
+    alt.push_str("/ condition: $a }");
+    let err = compiler.add_source(alt.as_str()).unwrap_err();
+    assert!(matches!(err, CompileError::TooManyAtoms(_)), "{err}");
+
+    // 5. Accumulation across namespaces: the first rule succeeds, the second
+    //    pushes the total over the limit and is rejected, while the first is
+    //    preserved.
+    compiler.new_namespace("ns1");
+    compiler
+        .add_source(
+            r#"rule ok_ns1 {
+                strings:
+                    $a = /[a-d][a-d][a-d]/
+                condition:
+                    $a
+            }"#,
+        )
+        .unwrap(); // 1 + 64 = 65 atoms
+
+    compiler.new_namespace("ns2");
+    let err = compiler
+        .add_source(
+            r#"rule fail_ns2 {
+                strings:
+                    $a = /[e-h][e-h][e-h]/
+                condition:
+                    $a
+            }"#,
+        )
+        .unwrap_err(); // 65 + 64 = 129 > 100
+    assert!(matches!(err, CompileError::TooManyAtoms(_)), "{err}");
+
+    // Compiler builds without panicking and only the accepted rules remain.
+    let rules = compiler.build();
+    assert_eq!(rules.atoms().len(), 65);
+    let mut scanner = Scanner::new(&rules);
+    assert_eq!(scanner.scan(b"wxyz").unwrap().matching_rules().len(), 1);
+    assert_eq!(scanner.scan(b"aaa").unwrap().matching_rules().len(), 1);
+    assert_eq!(scanner.scan(b"eee").unwrap().matching_rules().len(), 0);
 }

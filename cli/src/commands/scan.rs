@@ -1061,6 +1061,10 @@ mod output_handler {
         path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         inner_path: Option<String>,
+        #[serde(skip)]
+        raw_path: PathBuf,
+        #[serde(skip)]
+        raw_inner_path: Option<PathBuf>,
         #[serde(skip_serializing_if = "Option::is_none")]
         meta: Option<HashMap<String, serde_json::Value>>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1151,12 +1155,12 @@ mod output_handler {
                 return false;
             }
 
-            let canonical = dunce::canonicalize(file_path);
-            let path = canonical
-                .as_deref()
-                .unwrap_or(file_path)
-                .to_string_lossy()
-                .into_owned();
+            // Fall back to the scanned path if canonicalize fails, and convert
+            // lossily so non-UTF-8 paths are reported instead of becoming "".
+            let canonical_path = dunce::canonicalize(file_path)
+                .unwrap_or_else(|_| file_path.to_path_buf());
+            let path = canonical_path.to_string_lossy().into_owned();
+            let raw_inner_path = inner_path.map(Path::to_path_buf);
             let inner_path =
                 inner_path.map(|p| p.to_string_lossy().into_owned());
 
@@ -1210,6 +1214,8 @@ mod output_handler {
                     rule: rule.identifier().to_string(),
                     path,
                     inner_path,
+                    raw_path: canonical_path.clone(),
+                    raw_inner_path: raw_inner_path.clone(),
                     meta,
                     tags,
                     strings,
@@ -1233,22 +1239,30 @@ mod output_handler {
 
             let rendered_json = match self.output_options.count_only {
                 true => {
-                    let json_output =
-                        matches
-                            .iter()
-                            .fold(HashMap::new(), |mut acc, it| {
-                                *acc.entry((
+                    // Group by the original raw paths so distinct non-UTF-8
+                    // file names whose lossy UTF-8 strings collide are not
+                    // merged into a single entry.
+                    let json_output = matches
+                        .iter()
+                        .fold(HashMap::new(), |mut acc, it| {
+                            let entry = acc
+                                .entry((
+                                    &it.raw_path,
+                                    it.raw_inner_path.as_deref(),
+                                ))
+                                .or_insert((
                                     it.path.as_str(),
                                     it.inner_path.as_deref(),
-                                ))
-                                .or_insert(0) += 1;
-                                acc
-                            })
-                            .into_iter()
-                            .map(|((path, inner_path), count)| {
-                                JsonCountOutput { path, inner_path, count }
-                            })
-                            .collect::<Vec<_>>();
+                                    0,
+                                ));
+                            entry.2 += 1;
+                            acc
+                        })
+                        .into_iter()
+                        .map(|(_, (path, inner_path, count))| {
+                            JsonCountOutput { path, inner_path, count }
+                        })
+                        .collect::<Vec<_>>();
 
                     serde_json::to_string_pretty(&json_output)
                 }

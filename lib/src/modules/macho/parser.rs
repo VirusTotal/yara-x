@@ -872,35 +872,58 @@ impl<'a> MachOFile<'a> {
         }
     }
 
+    /// Reads a NUL-terminated string (`lc_str`) at `offset` from the start of
+    /// a load command. `command_data` starts immediately after the 8-byte
+    /// `cmd`/`cmdsize` header, so `offset` must be at least 8 and within the
+    /// command.
+    fn read_lc_str(
+        command_data: &'a [u8],
+        offset: u32,
+    ) -> Result<&'a [u8], Err<NomError<'a>>> {
+        let Some(slice) = (offset as usize)
+            .checked_sub(8)
+            .and_then(|rel| command_data.get(rel..))
+        else {
+            return Err(Err::Error(NomError::new(
+                command_data,
+                ErrorKind::Fail,
+            )));
+        };
+
+        let (_, s) = take_till(|b| b == b'\x00')(slice)?;
+        Ok(s)
+    }
+
     /// Parser that parses a LC_LOAD_DYLIB, LC_ID_DYLIB, LC_LOAD_WEAK_DYLIB
     /// or LC_REEXPORT_DYLIB command.
     fn dylib_command(
         &self,
     ) -> impl Parser<&'a [u8], Output = Dylib<'a>, Error = NomError<'a>> + '_
     {
-        map(
-            (
-                u32(self.endianness),        // offset,
-                u32(self.endianness),        // timestamp,
-                u32(self.endianness),        // current_version,
-                u32(self.endianness),        // compatibility_version,
-                take_till(|b| b == b'\x00'), // name
-            ),
-            |(
-                _offset,
-                timestamp,
-                current_version,
-                compatibility_version,
-                name,
-            )| {
+        move |input: &'a [u8]| {
+            let (
+                remainder,
+                (name_offset, timestamp, current_version, compatibility_version),
+            ) = (
+                u32(self.endianness), // name offset
+                u32(self.endianness), // timestamp
+                u32(self.endianness), // current_version
+                u32(self.endianness), // compatibility_version
+            )
+                .parse(input)?;
+
+            let name = Self::read_lc_str(input, name_offset)?;
+
+            Ok((
+                remainder,
                 Dylib {
                     name: BStr::new(name),
                     timestamp,
                     current_version,
                     compatibility_version,
-                }
-            },
-        )
+                },
+            ))
+        }
     }
 
     /// Parser that parses a LC_DYSYMTAB command.
@@ -1071,6 +1094,10 @@ impl<'a> MachOFile<'a> {
                 blob_index.blob.as_ref().map(|blob| (off, blob))
             });
 
+            // Ranges within the SuperBlob occupied by the blobs that have
+            // been parsed so far.
+            let mut parsed_blobs = Vec::<(usize, usize)>::new();
+
             for (offset, blob) in blobs {
                 let length = blob.length as usize;
                 let size_of_blob = std::mem::size_of::<CSBlob>();
@@ -1080,13 +1107,40 @@ impl<'a> MachOFile<'a> {
                 let Some(blob_end) = offset.checked_add(length) else {
                     continue;
                 };
+
+                // Only the entitlements and the signature are parsed.
+                if !matches!(
+                    blob.magic,
+                    CS_MAGIC_EMBEDDED_ENTITLEMENTS | CS_MAGIC_BLOBWRAPPER
+                ) {
+                    continue;
+                }
+
+                let Some(blob_data) = super_data.get(blob_start..blob_end)
+                else {
+                    continue;
+                };
+
+                // The blobs in a well-formed SuperBlob don't overlap. Blobs
+                // overlapping one that was already parsed are skipped, which
+                // prevents parsing the same data once per index entry when
+                // multiple entries have the same offset, or when they point
+                // to blobs that are nested in one another. This way the
+                // amount of data parsed, and the number of entitlements and
+                // certificates produced from it, is bounded by the size of
+                // the SuperBlob and not by the number of index entries.
+                if parsed_blobs
+                    .iter()
+                    .any(|&(start, end)| offset < end && start < blob_end)
+                {
+                    continue;
+                }
+
+                parsed_blobs.push((offset, blob_end));
+
                 match blob.magic {
                     CS_MAGIC_EMBEDDED_ENTITLEMENTS => {
-                        let Some(xml_data) =
-                            super_data.get(blob_start..blob_end)
-                        else {
-                            continue;
-                        };
+                        let xml_data = blob_data;
 
                         if xml_data.len() > MachO::MAX_ENTITLEMENTS_XML_BYTES {
                             continue;
@@ -1163,10 +1217,8 @@ impl<'a> MachOFile<'a> {
                         }
                     }
                     CS_MAGIC_BLOBWRAPPER => {
-                        if let Some(ber_blob) =
-                            super_data.get(blob_start..blob_end)
-                            && let Ok((_remainder, certs)) =
-                                parse_certificates(ber_blob)
+                        if let Ok((_remainder, certs)) =
+                            parse_certificates(blob_data)
                         {
                             self.certificates.extend(certs);
                         }
@@ -1577,13 +1629,11 @@ impl<'a> MachOFile<'a> {
         &self,
     ) -> impl Parser<&'a [u8], Output = &'a [u8], Error = NomError<'a>> + '_
     {
-        map(
-            (
-                u32(self.endianness),        // offset,
-                take_till(|b| b == b'\x00'), // command
-            ),
-            |(_offset, command)| command,
-        )
+        move |input: &'a [u8]| {
+            let (remainder, offset) = u32(self.endianness).parse(input)?;
+            let name = Self::read_lc_str(input, offset)?;
+            Ok((remainder, name))
+        }
     }
 
     /// Parser that parses a LC_LINKER_OPTION command.
@@ -1635,13 +1685,11 @@ impl<'a> MachOFile<'a> {
         &self,
     ) -> impl Parser<&'a [u8], Output = &'a [u8], Error = NomError<'a>> + '_
     {
-        map(
-            (
-                u32(self.endianness),
-                take_till(|b| b == b'\x00'), // rpath
-            ),
-            |(_, rpath)| rpath,
-        )
+        move |input: &'a [u8]| {
+            let (remainder, offset) = u32(self.endianness).parse(input)?;
+            let path = Self::read_lc_str(input, offset)?;
+            Ok((remainder, path))
+        }
     }
 
     /// Parser that parses a LC_BUILD_VERSION command.

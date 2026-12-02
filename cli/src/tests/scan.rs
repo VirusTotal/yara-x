@@ -665,6 +665,131 @@ fn format_ndjson_omits_non_matching_files() {
         .stdout("");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn format_ndjson_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let matching_file = temp_dir.child(OsStr::from_bytes(b"foo_\xff.file"));
+    let non_matching_file =
+        temp_dir.child(OsStr::from_bytes(b"bar_\xff.file"));
+
+    matching_file.write_str("foo").unwrap();
+    non_matching_file.write_str("bar").unwrap();
+
+    // File names that are not valid UTF-8 must not abort the scan; invalid
+    // byte sequences are replaced with U+FFFD in the output.
+    let expected_path = matching_file.path().to_string_lossy();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=ndjson")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(format!(
+            "{{\"path\":{},\"rules\":[{{\"identifier\":\"foo\"}}]}}\n",
+            serde_json::to_string(expected_path.as_ref()).unwrap()
+        ));
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=ndjson")
+        .arg("--count")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(format!(
+            "{{\"path\":{},\"count\":1}}\n",
+            serde_json::to_string(expected_path.as_ref()).unwrap()
+        ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn format_json_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let file_fe = temp_dir.child(OsStr::from_bytes(b"odd_\xfe.file"));
+    let file_ff = temp_dir.child(OsStr::from_bytes(b"odd_\xff.file"));
+
+    file_fe.write_str("foo").unwrap();
+    file_ff.write_str("foo").unwrap();
+
+    let expected_path = dunce::canonicalize(file_fe.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    // Matches must report the lossy path instead of "".
+    let output = Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=json")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let matches = json["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert!(matches.iter().all(|m| m["path"] == expected_path));
+
+    // With --count, distinct files whose lossy names collide must not be
+    // merged into a single entry.
+    let output = Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=json")
+        .arg("--count")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let counts: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let entries = counts.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries.iter().all(|e| e["path"] == expected_path && e["count"] == 1)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rules_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = TempDir::new().unwrap();
+
+    temp_dir
+        .child(OsStr::from_bytes(b"foo_\xff.yar"))
+        .write_str("rule foo { strings: $foo = \"foo\" condition: $foo }")
+        .unwrap();
+
+    // Rule files with names that are not valid UTF-8 must be compiled
+    // without panicking.
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg(temp_dir.path())
+        .arg("src/tests/testdata/dummy.file")
+        .assert()
+        .success()
+        .stdout("foo src/tests/testdata/dummy.file\n");
+}
+
 #[test]
 fn count_omits_non_matching_files() {
     let temp_dir = TempDir::new().unwrap();
@@ -692,6 +817,46 @@ fn count_omits_non_matching_files() {
         .assert()
         .success()
         .stdout("");
+}
+
+// When the timeout expires all worker threads exit, and the walker thread
+// must stop instead of blocking forever trying to enqueue more paths into a
+// full bounded channel. The file count must exceed the thread count plus the
+// bounded channel capacity (128).
+#[test]
+fn timeout_with_pending_files() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let scan_dir = temp_dir.child("files");
+
+    rules_file
+        .write_str(
+            r#"rule slow {
+                condition:
+                    for all i in (0..9223372036854775806) : (i >= 0)
+            }"#,
+        )
+        .unwrap();
+
+    for i in 0..200 {
+        scan_dir.child(format!("{i}.file")).write_str("foo").unwrap();
+    }
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--timeout=1")
+        .arg("--threads=2")
+        .arg(rules_file.path())
+        .arg(scan_dir.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("timeout").and(
+                predicate::str::contains("sending on a disconnected channel")
+                    .not(),
+            ),
+        );
 }
 
 // Regression test for https://github.com/VirusTotal/yara-x/issues/785.
@@ -1649,4 +1814,149 @@ fn exclusions_are_case_insensitive_on_windows() {
         .success()
         .stdout(predicate::str::contains("Keep"))
         .stdout(predicate::str::contains("OneDrive").not());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_to_files_are_followed() {
+    let temp = TempDir::new().unwrap();
+    temp.child("rules.yar")
+        .write_str(r#"rule marker { strings: $a = "MARKER" condition: $a }"#)
+        .unwrap();
+
+    let real_sample = temp.child("real/sample.txt");
+    real_sample.write_str("hello MARKER").unwrap();
+
+    let real_large = temp.child("real/large.txt");
+    real_large.write_str(&format!("MARKER{}", "x".repeat(200))).unwrap();
+
+    let real_nested = temp.child("real/nested/hidden.txt");
+    real_nested.write_str("nested MARKER").unwrap();
+
+    let links_dir = temp.child("links");
+    links_dir.create_dir_all().unwrap();
+    links_dir.child("regular.txt").write_str("regular MARKER").unwrap();
+
+    std::os::unix::fs::symlink(
+        real_sample.path(),
+        links_dir.child("sample.txt").path(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        real_large.path(),
+        links_dir.child("large.txt").path(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        temp.child("real/nested").path(),
+        links_dir.child("subdir_link").path(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        temp.child("real/nonexistent.txt").path(),
+        links_dir.child("dangling.txt").path(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        links_dir.child("loop_b.txt").path(),
+        links_dir.child("loop_a.txt").path(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        links_dir.child("loop_a.txt").path(),
+        links_dir.child("loop_b.txt").path(),
+    )
+    .unwrap();
+
+    // Non-recursive scan follows file symlinks and silently skips directory,
+    // dangling, and cyclic symlinks.
+    Command::new(cargo_bin!("yr"))
+        .current_dir(temp.path())
+        .args(["scan", "rules.yar", "links"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("links/sample.txt"))
+        .stdout(predicate::str::contains("links/large.txt"))
+        .stdout(predicate::str::contains("links/regular.txt"))
+        .stdout(predicate::str::contains("hidden.txt").not())
+        .stderr("");
+
+    // Recursive scan also follows file symlinks without descending into
+    // symlinked directories.
+    Command::new(cargo_bin!("yr"))
+        .current_dir(temp.path())
+        .args(["scan", "-r", "rules.yar", "links"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("links/sample.txt"))
+        .stdout(predicate::str::contains("links/large.txt"))
+        .stdout(predicate::str::contains("links/regular.txt"))
+        .stdout(predicate::str::contains("hidden.txt").not())
+        .stderr("");
+
+    // `--skip-larger` checks the target file's size, not the symlink size.
+    Command::new(cargo_bin!("yr"))
+        .current_dir(temp.path())
+        .args(["scan", "--skip-larger", "50", "rules.yar", "links"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("links/sample.txt"))
+        .stdout(predicate::str::contains("links/regular.txt"))
+        .stdout(predicate::str::contains("links/large.txt").not())
+        .stderr("");
+
+    // Excluding a symlink path skips it without affecting sibling entries.
+    Command::new(cargo_bin!("yr"))
+        .current_dir(temp.path())
+        .args(["scan", "--exclude", "links/sample.txt", "rules.yar", "links"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("links/regular.txt"))
+        .stdout(predicate::str::contains("links/large.txt"))
+        .stdout(predicate::str::contains("links/sample.txt").not())
+        .stderr("");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_rules_in_directory_are_compiled() {
+    let temp = TempDir::new().unwrap();
+
+    let real_rule = temp.child("real_rules/marker.yar");
+    real_rule
+        .write_str(r#"rule marker { strings: $a = "MARKER" condition: $a }"#)
+        .unwrap();
+
+    let sample = temp.child("sample.txt");
+    sample.write_str("hello MARKER").unwrap();
+
+    let rules_dir = temp.child("rules_dir");
+    rules_dir.create_dir_all().unwrap();
+
+    std::os::unix::fs::symlink(
+        real_rule.path(),
+        rules_dir.child("marker.yar").path(),
+    )
+    .unwrap();
+    // Dangling rule symlink should be silently skipped rather than aborting.
+    std::os::unix::fs::symlink(
+        temp.child("real_rules/missing.yar").path(),
+        rules_dir.child("dangling.yar").path(),
+    )
+    .unwrap();
+    // Symlinked directory should not be descended into (otherwise `marker`
+    // would be compiled twice and fail with a duplicate rule error).
+    std::os::unix::fs::symlink(
+        temp.child("real_rules").path(),
+        rules_dir.child("sub_link").path(),
+    )
+    .unwrap();
+
+    Command::new(cargo_bin!("yr"))
+        .current_dir(temp.path())
+        .args(["scan", "rules_dir", "sample.txt"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("marker sample.txt"))
+        .stderr("");
 }

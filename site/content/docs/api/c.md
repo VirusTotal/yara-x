@@ -1,5 +1,6 @@
 ---
 title: "C/C++"
+slug: "c"
 description: ""
 summary: ""
 date: 2023-09-07T16:04:48+02:00
@@ -624,6 +625,11 @@ enum YRX_RESULT yrx_rules_deserialize(
 
 Deserializes the rules from a sequence of bytes produced by [yrx_rules_serialize](#yrx_rules_serialize).
 
+As long as the bytes were produced by [yrx_rules_serialize](#yrx_rules_serialize)
+you are safe. But you should never attempt to deserialize bytes that were
+produced or could have been manipulated by a third party. This implies a
+security risk and your program may panic during scanning.
+
 
 
 ------
@@ -718,19 +724,35 @@ enum YRX_RESULT yrx_scanner_scan(
 
 Scans a memory buffer.
 
+### yrx_scanner_scan_file
+
+```c
+enum YRX_RESULT yrx_scanner_scan_file(
+    struct YRX_SCANNER *scanner,
+    const char *path);
+```
+
+Scans a file.
+
+This function is similar to [yrx_scanner_scan](#yrx_scanner_scan), but it
+receives a file path instead of the data to be scanned. It can't be used with a
+scanner that is in block scanning mode.
+
 ### yrx_scanner_scan_block
 
 ```c
 enum YRX_RESULT yrx_scanner_scan_block(
     struct YRX_SCANNER *scanner,
+    size_t base,
     const uint8_t *data,
-    size_t len,
-    uint64_t block_offset);
+    size_t len);
 ```
 
 This function is designed for scenarios where the data to be scanned is not
 available as a single contiguous block of memory, but rather arrives in
-smaller, discrete blocks, allowing for incremental scanning. 
+smaller, discrete blocks, allowing for incremental scanning. The `base`
+argument is the offset at which the block starts within the overall data
+being scanned. 
 
 See: [Block scanning mode](#block-scanning-mode)
 

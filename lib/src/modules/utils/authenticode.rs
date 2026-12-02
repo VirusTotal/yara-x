@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use bstr::ByteSlice;
-use const_oid::ObjectIdentifier;
 use const_oid::db::{rfc5911, rfc5912, rfc6268};
+use const_oid::{AssociatedOid, ObjectIdentifier};
 use der_parser::asn1_rs::{Set, Tag, ToDer, UtcTime};
 use digest::Digest;
 use itertools::Itertools;
@@ -15,7 +15,6 @@ use rustc_hash::FxHashMap;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
-use x509_parser::certificate::X509Certificate;
 use x509_parser::der_parser::num_bigint::BigUint;
 use x509_parser::x509::{AlgorithmIdentifier, X509Name};
 
@@ -78,18 +77,44 @@ pub trait AuthenticodeHasher {
     /// trait, like [`Md5`], [`Sha1`] and [`Sha256`]. It should be newly created
     /// digest that hasn't being updated with any data yet. When this function
     /// returns the digest's output is the Authenticode hash.
+    ///
+    /// Returns `None` if the hash can't be computed. In that case the digest
+    /// may have been updated with only a part of the data, and its output
+    /// must not be used.
     fn hash(&self, digest: &mut dyn digest::Update) -> Option<()>;
 }
 
-/// Parses Authenticode signatures in a PE file.
+/// Cache with the results of verifying that a certificate was signed by
+/// another one.
+///
+/// Keys are the DER encodings of the signed certificate and its signer, in
+/// that order. The value is `true` if the signature in the signed certificate
+/// was produced with the signer's key.
+type CertVerificationCache<'a> = FxHashMap<(&'a [u8], &'a [u8]), bool>;
+
+/// Parses Authenticode signatures in a PE or MSI file.
+///
+/// Reuse a single instance across multiple `WIN_CERTIFICATE` entries of the
+/// same file so the file digest cache, certificate verification cache, and
+/// total signature limit are shared.
 ///
 /// Some resources for understanding Authenticode signatures:
 /// - <https://blog.trailofbits.com/2020/05/27/verifying-windows-binaries-without-windows/>
 /// - <https://docs.clamav.net/appendix/Authenticode.html>
 /// - <https://download.microsoft.com/download/9/c/5/9c5b2167/8017-4bae-9fde-d599bac8184a/authenticode_pe.docx>
-pub struct AuthenticodeParser {}
+pub struct AuthenticodeParser<'a> {
+    digest_cache: FxHashMap<ObjectIdentifier, Option<Vec<u8>>>,
+    cert_cache: CertVerificationCache<'a>,
+    remaining_sigs: usize,
+}
 
-impl AuthenticodeParser {
+impl Default for AuthenticodeParser<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<'a> AuthenticodeParser<'a> {
     /// Maximum nesting depth for `MS_SPC_NESTED_SIGNATURE` attributes.
     const MAX_NESTED_DEPTH: usize = 8;
 
@@ -102,37 +127,41 @@ impl AuthenticodeParser {
     /// Maximum certificates retained on a single `AuthenticodeSignature`.
     const MAX_CERTIFICATES_PER_SIG: usize = 256;
 
+    /// Creates a new [`AuthenticodeParser`].
+    pub fn new() -> Self {
+        Self {
+            digest_cache: FxHashMap::default(),
+            cert_cache: CertVerificationCache::default(),
+            remaining_sigs: Self::MAX_TOTAL_SIGNATURES,
+        }
+    }
+
     /// Parses Authenticode signatures from DER-encoded bytes.
-    pub fn parse<'a>(
+    pub fn parse(
+        &mut self,
         input: &'a [u8],
         authenticode_hasher: &impl AuthenticodeHasher,
     ) -> Result<Vec<AuthenticodeSignature<'a>>, ParseError> {
+        if self.remaining_sigs == 0 {
+            return Ok(Vec::new());
+        }
+
         let content_info = ContentInfo::from_ber(input)
             .map_err(|_| ParseError::InvalidContentInfo)?;
 
-        let mut digest_cache = FxHashMap::default();
-        let mut remaining_sigs = Self::MAX_TOTAL_SIGNATURES;
-
-        Self::parse_content_info(
-            content_info,
-            authenticode_hasher,
-            &mut digest_cache,
-            0,
-            &mut remaining_sigs,
-        )
+        self.parse_content_info(content_info, authenticode_hasher, 0)
     }
 
-    fn parse_content_info<'a>(
+    fn parse_content_info(
+        &mut self,
         content_info: ContentInfo<'a>,
         authenticode_hasher: &impl AuthenticodeHasher,
-        digest_cache: &mut FxHashMap<ObjectIdentifier, Vec<u8>>,
         depth: usize,
-        remaining_sigs: &mut usize,
     ) -> Result<Vec<AuthenticodeSignature<'a>>, ParseError> {
-        if depth > Self::MAX_NESTED_DEPTH || *remaining_sigs == 0 {
+        if depth > Self::MAX_NESTED_DEPTH || self.remaining_sigs == 0 {
             return Ok(Vec::new());
         }
-        *remaining_sigs -= 1;
+        self.remaining_sigs -= 1;
 
         if content_info.content_type != rfc5911::ID_SIGNED_DATA {
             return Err(ParseError::InvalidContentType(
@@ -229,6 +258,13 @@ impl AuthenticodeParser {
         let mut countersignatures = Vec::new();
         let mut remaining_countersigs = Self::MAX_COUNTERSIGNATURES;
 
+        // Every countersignature carries a digest of `signer_info.signature`.
+        // Cache the hash per digest algorithm so the signature value is hashed
+        // at most once per algorithm regardless of how many countersignatures
+        // are present.
+        let mut signature_digests =
+            MessageDigestCache::new(signer_info.signature);
+
         for attr in signer_info.unsigned_attrs.iter() {
             match attr.attr_type {
                 // SignerInfo can have an unsigned attribute containing nested
@@ -243,41 +279,39 @@ impl AuthenticodeParser {
                     if depth < Self::MAX_NESTED_DEPTH =>
                 {
                     for value in &attr.attr_values {
-                        if *remaining_sigs == 0 {
+                        if self.remaining_sigs == 0 {
                             break;
                         }
                         if let Ok(content_info) = value.try_into() {
-                            if let Ok(nested) = Self::parse_content_info(
+                            if let Ok(nested) = self.parse_content_info(
                                 content_info,
                                 authenticode_hasher,
-                                digest_cache,
                                 depth + 1,
-                                remaining_sigs,
                             ) {
                                 nested_signatures.extend(nested);
                             }
                         } else {
-                            *remaining_sigs -= 1;
+                            self.remaining_sigs -= 1;
                         }
                     }
                 }
                 oid::MS_COUNTERSIGN => {
-                    Self::parse_ms_countersignature_attr(
-                        &signer_info,
+                    self.parse_ms_countersignature_attr(
+                        &mut signature_digests,
                         attr,
                         &mut certificates,
                         &mut countersignatures,
                         &mut remaining_countersigs,
-                    )?;
+                    );
                 }
                 rfc5911::ID_COUNTERSIGNATURE => {
-                    Self::parse_pkcs9_countersignature_attr(
-                        &signer_info,
+                    self.parse_pkcs9_countersignature_attr(
+                        &mut signature_digests,
                         attr,
                         &mut certificates,
                         &mut countersignatures,
                         &mut remaining_countersigs,
-                    )?;
+                    );
                 }
                 _ => {}
             }
@@ -285,6 +319,9 @@ impl AuthenticodeParser {
 
         // Compute the Authenticode hash at most once per digest algorithm
         // instead of re-hashing the entire PE/MSI for every nested signature.
+        // The cached value is `None` if the hash could not be computed, in
+        // which case the digest has been updated only partially, or not at
+        // all, and must not be used.
         let canonical_alg = match digest_algorithm {
             rfc5912::ID_MD_2 | rfc5912::MD_2_WITH_RSA_ENCRYPTION => {
                 rfc5912::ID_MD_2
@@ -311,38 +348,39 @@ impl AuthenticodeParser {
             }
         };
 
-        let computed_authenticode_hash = digest_cache
+        let computed_authenticode_hash = self
+            .digest_cache
             .entry(canonical_alg)
             .or_insert_with(|| match canonical_alg {
                 rfc5912::ID_MD_2 => {
                     let mut md2 = Md2::default();
-                    authenticode_hasher.hash(&mut md2);
-                    md2.finalize().to_vec()
+                    authenticode_hasher.hash(&mut md2)?;
+                    Some(md2.finalize().to_vec())
                 }
                 rfc5912::ID_MD_5 => {
                     let mut md5 = Md5::default();
-                    authenticode_hasher.hash(&mut md5);
-                    md5.finalize().to_vec()
+                    authenticode_hasher.hash(&mut md5)?;
+                    Some(md5.finalize().to_vec())
                 }
                 rfc5912::ID_SHA_1 => {
                     let mut sha1 = Sha1::default();
-                    authenticode_hasher.hash(&mut sha1);
-                    sha1.finalize().to_vec()
+                    authenticode_hasher.hash(&mut sha1)?;
+                    Some(sha1.finalize().to_vec())
                 }
                 rfc5912::ID_SHA_256 => {
                     let mut sha256 = Sha256::default();
-                    authenticode_hasher.hash(&mut sha256);
-                    sha256.finalize().to_vec()
+                    authenticode_hasher.hash(&mut sha256)?;
+                    Some(sha256.finalize().to_vec())
                 }
                 rfc5912::ID_SHA_384 => {
                     let mut sha384 = Sha384::default();
-                    authenticode_hasher.hash(&mut sha384);
-                    sha384.finalize().to_vec()
+                    authenticode_hasher.hash(&mut sha384)?;
+                    Some(sha384.finalize().to_vec())
                 }
                 rfc5912::ID_SHA_512 => {
                     let mut sha512 = Sha512::default();
-                    authenticode_hasher.hash(&mut sha512);
-                    sha512.finalize().to_vec()
+                    authenticode_hasher.hash(&mut sha512)?;
+                    Some(sha512.finalize().to_vec())
                 }
                 _ => unreachable!(),
             })
@@ -353,7 +391,8 @@ impl AuthenticodeParser {
         // The Authenticode signature is verified if:
         //
         // * The hash stored in the Authenticode signature matches the actual
-        //   hash that we computed by ourselves.
+        //   hash that we computed by ourselves. If the hash could not be
+        //   computed the signature is not verified.
         // * The content of the `SignedData` structure (which contains the
         //   authenticode hash) has not been tampered. This is verified by
         //   comparing the hash of the content with the one stored in the
@@ -361,14 +400,18 @@ impl AuthenticodeParser {
         // * The `SignerInfo` struct has not been tampered, which is verified
         //   by `verify_signer_info`.
         //
-        let verified = authenticode_digest.digest
-            == computed_authenticode_hash.as_slice()
+        let verified = computed_authenticode_hash.as_deref()
+            == Some(authenticode_digest.digest)
             && verify_message_digest(
                 &signer_info.digest_algorithm,
                 signed_data_raw,
                 signer_info_digest,
             )
-            && verify_signer_info(&signer_info, certificates.as_slice());
+            && verify_signer_info(
+                &signer_info,
+                certificates.as_slice(),
+                &mut self.cert_cache,
+            );
 
         let mut signatures = Vec::with_capacity(nested_signatures.len() + 1);
 
@@ -380,7 +423,8 @@ impl AuthenticodeParser {
         };
 
         signatures.push(AuthenticodeSignature {
-            computed_authenticode_hash,
+            computed_authenticode_hash: computed_authenticode_hash
+                .unwrap_or_default(),
             program_name,
             more_info,
             authenticode_digest,
@@ -396,13 +440,14 @@ impl AuthenticodeParser {
         Ok(signatures)
     }
 
-    fn parse_ms_countersignature_attr<'a>(
-        si: &SignerInfo<'a>,
+    fn parse_ms_countersignature_attr(
+        &mut self,
+        signature_digests: &mut MessageDigestCache<'a>,
         attr: &Attribute<'a>,
         certificates: &mut Vec<Certificate<'a>>,
         countersignatures: &mut Vec<AuthenticodeCountersign<'a>>,
         remaining_countersigs: &mut usize,
-    ) -> Result<(), ParseError> {
+    ) {
         for value in &attr.attr_values {
             if *remaining_countersigs == 0 {
                 break;
@@ -429,7 +474,14 @@ impl AuthenticodeParser {
                 None => continue,
             };
 
-            let mut countersignature = Self::pkcs9_countersignature(cs_si)?;
+            // Countersignatures are unsigned attributes, so anyone can append
+            // a bogus one without invalidating the signature. Skip entries
+            // that can't be parsed instead of discarding the signature itself.
+            let Some(mut countersignature) =
+                Self::pkcs9_countersignature(cs_si, certificates.len())
+            else {
+                continue;
+            };
 
             let tst =
                 match TstInfo::from_ber(sd.content_info.content.as_bytes()) {
@@ -440,38 +492,38 @@ impl AuthenticodeParser {
             countersignature.digest_alg = oid_to_str(tst.hash_algorithm.oid());
             countersignature.digest = tst.hashed_message;
 
-            let cs_si_digest = match cs_si
+            let Some(cs_si_digest) = cs_si
                 .get_signed_attr(&rfc5911::ID_MESSAGE_DIGEST)
                 .map(|value| value.data.as_bytes())
-            {
-                Some(md) => md,
-                None => return Err(ParseError::MissingAuthenticodeDigest),
+            else {
+                continue;
             };
 
-            countersignature.verified =
-                verify_message_digest(
-                    &tst.hash_algorithm,
-                    si.signature,
-                    tst.hashed_message,
-                ) && verify_message_digest(
+            countersignature.verified = signature_digests
+                .verify(&tst.hash_algorithm, tst.hashed_message)
+                && verify_message_digest(
                     &cs_si.digest_algorithm,
                     sd.content_info.content.as_bytes(),
                     cs_si_digest,
-                ) && verify_signer_info(cs_si, certificates.as_slice());
+                )
+                && verify_signer_info(
+                    cs_si,
+                    certificates.as_slice(),
+                    &mut self.cert_cache,
+                );
 
             countersignatures.push(countersignature);
         }
-
-        Ok(())
     }
 
-    fn parse_pkcs9_countersignature_attr<'a>(
-        si: &SignerInfo<'a>,
+    fn parse_pkcs9_countersignature_attr(
+        &mut self,
+        signature_digests: &mut MessageDigestCache<'a>,
         attr: &Attribute<'a>,
         certificates: &mut Vec<Certificate<'a>>,
         countersignatures: &mut Vec<AuthenticodeCountersign<'a>>,
         remaining_countersigs: &mut usize,
-    ) -> Result<(), ParseError> {
+    ) {
         for value in &attr.attr_values {
             if *remaining_countersigs == 0 {
                 break;
@@ -479,26 +531,31 @@ impl AuthenticodeParser {
             *remaining_countersigs -= 1;
 
             if let Ok(cs_si) = value.try_into() {
-                let mut countersignature =
-                    Self::pkcs9_countersignature(&cs_si)?;
+                // Skip countersignatures that can't be parsed; see
+                // `parse_ms_countersignature_attr`.
+                let Some(mut countersignature) =
+                    Self::pkcs9_countersignature(&cs_si, certificates.len())
+                else {
+                    continue;
+                };
 
-                countersignature.verified =
-                    verify_message_digest(
-                        &cs_si.digest_algorithm,
-                        si.signature,
-                        countersignature.digest,
-                    ) && verify_signer_info(&cs_si, certificates.as_slice());
+                countersignature.verified = signature_digests
+                    .verify(&cs_si.digest_algorithm, countersignature.digest)
+                    && verify_signer_info(
+                        &cs_si,
+                        certificates.as_slice(),
+                        &mut self.cert_cache,
+                    );
 
                 countersignatures.push(countersignature);
             }
         }
-
-        Ok(())
     }
 
-    fn pkcs9_countersignature<'a>(
+    fn pkcs9_countersignature(
         si: &SignerInfo<'a>,
-    ) -> Result<AuthenticodeCountersign<'a>, ParseError> {
+        num_certificates: usize,
+    ) -> Option<AuthenticodeCountersign<'a>> {
         let mut digest = None;
         let mut signing_time = None;
 
@@ -519,13 +576,12 @@ impl AuthenticodeParser {
             }
         }
 
-        let digest = match digest {
-            Some(digest) => digest,
-            None => return Err(ParseError::MissingAuthenticodeDigest),
-        };
+        let digest = digest?;
 
-        Ok(AuthenticodeCountersign {
-            signer: si.serial_number.clone(),
+        Some(AuthenticodeCountersign {
+            issuer: si.issuer.clone(),
+            serial_number: si.serial_number.clone(),
+            num_certificates,
             digest_alg: oid_to_str(si.digest_algorithm.oid()),
             digest,
             signing_time,
@@ -535,7 +591,15 @@ impl AuthenticodeParser {
 }
 
 pub struct AuthenticodeCountersign<'a> {
-    signer: BigUint,
+    /// Issuer and serial number of the certificate that produced the
+    /// countersignature, as stated in its [`SignerInfo`].
+    issuer: X509Name<'a>,
+    serial_number: BigUint,
+    /// Number of certificates that were known when the countersignature was
+    /// verified. Certificates are only appended to the list, so the first
+    /// `num_certificates` items in [`AuthenticodeSignature::certificates`]
+    /// are exactly those that `verify_signer_info` had at its disposal.
+    num_certificates: usize,
     digest_alg: Cow<'static, str>,
     digest: &'a [u8],
     signing_time: Option<i64>,
@@ -589,9 +653,14 @@ impl<'a> AuthenticodeSignature<'a> {
 
     #[inline]
     pub fn chain(&self) -> impl Iterator<Item = &Certificate<'a>> {
-        CertificateChain::new(self.certificates(), |cert| {
-            cert.tbs_certificate.issuer.eq(self.issuer())
-        })
+        CertificateChain::new(
+            self.certificates(),
+            find_signing_cert(
+                self.certificates(),
+                self.issuer(),
+                &self.signer_info.serial_number,
+            ),
+        )
     }
 
     #[inline]
@@ -654,9 +723,15 @@ impl From<&AuthenticodeSignature<'_>> for protos::pe::Signature {
 
         for cs in value.countersignatures() {
             let mut pbcs = protos::pe::CounterSignature::from(cs);
-            pbcs.chain = CertificateChain::new(value.certificates(), |cert| {
-                cert.tbs_certificate.serial == cs.signer
-            })
+            // The chain is built with the certificates that were available
+            // when the countersignature was verified. Certificates added
+            // later were not taken into account for computing `verified`,
+            // so they must not appear in the chain either.
+            let certs = &value.certificates()[..cs.num_certificates];
+            pbcs.chain = CertificateChain::new(
+                certs,
+                find_signing_cert(certs, &cs.issuer, &cs.serial_number),
+            )
             .map(protos::pe::Certificate::from)
             .collect();
             sig.countersignatures.push(pbcs);
@@ -827,37 +902,110 @@ fn verify_message_digest(
     message: &[u8],
     digest: &[u8],
 ) -> bool {
-    let oid = match oid_to_object_identifier(algorithm.oid()) {
-        Ok(oid) => oid,
-        Err(_) => return false,
-    };
-    match oid {
-        rfc5912::ID_SHA_1
-        | rfc5912::SHA_1_WITH_RSA_ENCRYPTION
-        | oid::SHA1_WITH_RSA_ENCRYPTION_OBSOLETE => {
-            Sha1::digest(message).as_slice() == digest
-        }
-        rfc5912::ID_SHA_256 | rfc5912::SHA_256_WITH_RSA_ENCRYPTION => {
-            Sha256::digest(message).as_slice() == digest
-        }
-        rfc5912::ID_SHA_384 | rfc5912::SHA_384_WITH_RSA_ENCRYPTION => {
-            Sha384::digest(message).as_slice() == digest
-        }
-        rfc5912::ID_SHA_512 | rfc5912::SHA_512_WITH_RSA_ENCRYPTION => {
-            Sha512::digest(message).as_slice() == digest
-        }
-        rfc5912::ID_MD_2 | rfc5912::MD_2_WITH_RSA_ENCRYPTION => {
-            Md2::digest(message).as_slice() == digest
-        }
-        rfc5912::ID_MD_5 | rfc5912::MD_5_WITH_RSA_ENCRYPTION => {
-            Md5::digest(message).as_slice() == digest
-        }
-        _ => {
-            #[cfg(feature = "logging")]
-            error!("unknown digest algorithm: {:?}", algorithm.oid());
-            false
+    MessageDigestCache::new(message).verify(algorithm, digest)
+}
+
+/// Verifies digests of a message, hashing the message at most once per
+/// hashing algorithm.
+///
+/// Used instead of [`verify_message_digest`] when the same message is verified
+/// against multiple digests so the hashing cost does not grow with the number
+/// of verifications.
+struct MessageDigestCache<'a> {
+    message: &'a [u8],
+    digests: FxHashMap<ObjectIdentifier, Vec<u8>>,
+}
+
+impl<'a> MessageDigestCache<'a> {
+    fn new(message: &'a [u8]) -> Self {
+        Self { message, digests: FxHashMap::default() }
+    }
+
+    /// Given a hashing algorithm, compares the message's hash with `digest`
+    /// and returns `true` if they match.
+    fn verify(
+        &mut self,
+        algorithm: &AlgorithmIdentifier,
+        digest: &[u8],
+    ) -> bool {
+        let oid = match oid_to_object_identifier(algorithm.oid()) {
+            Ok(oid) => oid,
+            Err(_) => return false,
+        };
+        match oid {
+            rfc5912::ID_SHA_1
+            | rfc5912::SHA_1_WITH_RSA_ENCRYPTION
+            | oid::SHA1_WITH_RSA_ENCRYPTION_OBSOLETE => {
+                self.verify_with::<Sha1>(digest)
+            }
+            rfc5912::ID_SHA_256 | rfc5912::SHA_256_WITH_RSA_ENCRYPTION => {
+                self.verify_with::<Sha256>(digest)
+            }
+            rfc5912::ID_SHA_384 | rfc5912::SHA_384_WITH_RSA_ENCRYPTION => {
+                self.verify_with::<Sha384>(digest)
+            }
+            rfc5912::ID_SHA_512 | rfc5912::SHA_512_WITH_RSA_ENCRYPTION => {
+                self.verify_with::<Sha512>(digest)
+            }
+            rfc5912::ID_MD_2 | rfc5912::MD_2_WITH_RSA_ENCRYPTION => {
+                self.verify_with::<Md2>(digest)
+            }
+            rfc5912::ID_MD_5 | rfc5912::MD_5_WITH_RSA_ENCRYPTION => {
+                self.verify_with::<Md5>(digest)
+            }
+            _ => {
+                #[cfg(feature = "logging")]
+                error!("unknown digest algorithm: {:?}", algorithm.oid());
+                false
+            }
         }
     }
+
+    /// Compares `digest` against the message's hash for algorithm `D`,
+    /// computing and caching the hash on first use.
+    fn verify_with<D: Digest + AssociatedOid>(
+        &mut self,
+        digest: &[u8],
+    ) -> bool {
+        if digest.len() != <D as Digest>::output_size() {
+            return false;
+        }
+        let computed = self
+            .digests
+            .entry(D::OID)
+            .or_insert_with(|| D::digest(self.message).to_vec());
+        computed.as_slice() == digest
+    }
+}
+
+/// Finds the certificate identified by the given issuer and serial number.
+///
+/// [`SignerInfo`] identifies the certificate that produced its signature with
+/// the name of its issuer and its serial number. Serial numbers are unique
+/// only among the certificates issued by the same CA, so the certificate that
+/// matches both is preferred. However, names are compared byte by byte,
+/// without the normalization described in RFC 5280, and a signature that
+/// encodes the name of the issuer in a different way than the certificate
+/// would be left without a signer. For that reason, when no certificate
+/// matches both, the result is the first one with that serial number.
+///
+/// The verification of a `SignerInfo` and the certificate chain reported for
+/// it must both rely on this function for finding the signer, and pass the
+/// same list of certificates. Otherwise, a signature could be verified with
+/// one certificate and attributed to a different one.
+fn find_signing_cert<'a, 'b>(
+    certs: &'b [Certificate<'a>],
+    issuer: &X509Name<'_>,
+    serial_number: &BigUint,
+) -> Option<&'b Certificate<'a>> {
+    let has_serial = |cert: &&Certificate<'_>| {
+        cert.x509.tbs_certificate.serial.eq(serial_number)
+    };
+    certs
+        .iter()
+        .filter(has_serial)
+        .find(|cert| cert.x509.tbs_certificate.issuer.eq(issuer))
+        .or_else(|| certs.iter().find(has_serial))
 }
 
 /// Verifies that the [`SignerInfo`] struct is valid.
@@ -869,7 +1017,7 @@ fn verify_message_digest(
 /// hashing the attributes first, and then signing the hash. The resulting
 /// signature is added `SignerInfo` itself. This signature can be verified by
 /// using the public key included in the certificate identified by
-/// [`SignerInfo::serial_number`].
+/// [`SignerInfo::issuer`] and [`SignerInfo::serial_number`].
 ///
 /// This function makes sure that:
 ///
@@ -880,39 +1028,28 @@ fn verify_message_digest(
 /// The verification of the certificate includes the verification of the whole
 /// certificate chain, until reaching a self-signed certificate or some
 /// certificate that was signed by an "external" one (a certificate that is not
-/// included in the PE).
-fn verify_signer_info(si: &SignerInfo, certs: &[Certificate<'_>]) -> bool {
+/// included in the PE). The result of verifying each link in the chain is
+/// cached in `cert_cache` so shared links are verified only once.
+fn verify_signer_info<'a>(
+    si: &SignerInfo,
+    certs: &[Certificate<'a>],
+    cert_cache: &mut CertVerificationCache<'a>,
+) -> bool {
     let digest_algorithm =
         match oid_to_object_identifier(si.digest_algorithm.oid()) {
             Ok(oid) => oid,
             Err(_) => return false,
         };
 
-    // Get a certificate chain that starts with the certificate that signed
-    // the data that this SignerInfo refers to. This chain goes from the
-    // signing certificate up in the chain of truth until a self-signed
-    // certificate or some "external" certificate.
-    let cert_chain = CertificateChain::new(certs, |cert| {
-        cert.tbs_certificate.serial.eq(&si.serial_number)
-    });
-
-    // Make sure that whole certificate chain is valid.
-    if !cert_chain.verify() {
-        return false;
-    }
-
     // Search for the certificate that signed the digest.
-    let signing_cert = match certs
-        .iter()
-        .map(|cert| &cert.x509)
-        .find(|cert| cert.tbs_certificate.serial.eq(&si.serial_number))
-    {
-        Some(cert) => cert,
-        None => return false,
-    };
+    let signing_cert =
+        match find_signing_cert(certs, &si.issuer, &si.serial_number) {
+            Some(cert) => cert,
+            None => return false,
+        };
 
     // Obtain the public key included in the certificate.
-    let spki = &signing_cert.tbs_certificate.subject_pki;
+    let spki = &signing_cert.x509.tbs_certificate.subject_pki;
     let key = match PublicKey::try_from(spki) {
         Ok(key) => key,
         Err(_) => return false,
@@ -960,8 +1097,10 @@ fn verify_signer_info(si: &SignerInfo, certs: &[Certificate<'_>]) -> bool {
     let mut buf = Vec::new();
     attrs_set.write_der(&mut buf).unwrap();
 
-    // Verify that the signature in `SignerInfo` is correct.
-    match digest_algorithm {
+    // Verify that the signature in `SignerInfo` is correct before walking the
+    // certificate chain, so invalid signatures are rejected without verifying
+    // parent certificates.
+    let sig_verified = match digest_algorithm {
         rfc5912::ID_MD_2 | rfc5912::MD_2_WITH_RSA_ENCRYPTION => {
             key.verify_digest::<Md2>(Md2::digest(&buf), si.signature)
         }
@@ -987,7 +1126,20 @@ fn verify_signer_info(si: &SignerInfo, certs: &[Certificate<'_>]) -> bool {
             error!("unknown digest algorithm: {:?}", digest_algorithm);
             false
         }
+    };
+
+    if !sig_verified {
+        return false;
     }
+
+    // Get a certificate chain that starts with the certificate that signed
+    // the data that this SignerInfo refers to. This chain goes from the
+    // signing certificate up in the chain of truth until a self-signed
+    // certificate or some "external" certificate.
+    let cert_chain = CertificateChain::new(certs, Some(signing_cert));
+
+    // Make sure that whole certificate chain is valid.
+    cert_chain.verify(cert_cache)
 }
 
 /// Represents a certificate chain.
@@ -1021,16 +1173,15 @@ struct CertificateChain<'a, 'b> {
 impl<'a, 'b> CertificateChain<'a, 'b> {
     /// Creates a new certificate chain.
     ///
-    /// This function receives a pool of certificates in the `certs` arguments,
-    /// and a `predicate` that identifies the initial certificate in the chain.
-    /// The initial certificate will be the first certificate in the pool that
-    /// matches the predicate.
-    pub fn new<P>(certs: &'b [Certificate<'a>], predicate: P) -> Self
-    where
-        P: Fn(&X509Certificate<'_>) -> bool,
-    {
-        let next = certs.iter().find(|cert| predicate(&cert.x509));
-        Self { certs, next, seen: HashSet::new() }
+    /// This function receives a pool of certificates in the `certs` argument,
+    /// and the initial certificate in the chain, which is the one returned by
+    /// [`find_signing_cert`] for that same pool. If `first` is `None` the
+    /// chain is empty.
+    pub fn new(
+        certs: &'b [Certificate<'a>],
+        first: Option<&'b Certificate<'a>>,
+    ) -> Self {
+        Self { certs, next: first, seen: HashSet::new() }
     }
 
     /// Returns `true` if the certificate chain is valid.
@@ -1045,21 +1196,28 @@ impl<'a, 'b> CertificateChain<'a, 'b> {
     /// external certificate (not included in the PE) no attempt is made to
     /// continue the validation by retrieving the external certificate from the
     /// operating system certificate store.
-    pub fn verify(self) -> bool {
+    ///
+    /// The result for each `(signed, signer)` certificate pair is stored in
+    /// `cache` so pairs that have already been verified are not verified again.
+    pub fn verify(self, cache: &mut CertVerificationCache<'a>) -> bool {
         // Iterate over the chain taking a certificate and its signer on each
         // iteration.
         for (signed, signer) in self.tuple_windows() {
-            let key = match PublicKey::try_from(
-                &signer.x509.tbs_certificate.subject_pki,
-            ) {
-                Ok(key) => key,
-                Err(_) => return false,
-            };
-            if !key.verify(
-                &signed.x509.signature_algorithm,
-                signed.x509.tbs_certificate.as_ref(),
-                signed.x509.signature_value.as_ref(),
-            ) {
+            let verified = *cache
+                .entry((signed.x509.as_raw(), signer.x509.as_raw()))
+                .or_insert_with(|| {
+                    PublicKey::try_from(
+                        &signer.x509.tbs_certificate.subject_pki,
+                    )
+                    .is_ok_and(|key| {
+                        key.verify(
+                            &signed.x509.signature_algorithm,
+                            signed.x509.tbs_certificate.as_ref(),
+                            signed.x509.signature_value.as_ref(),
+                        )
+                    })
+                });
+            if !verified {
                 return false;
             }
         }
@@ -1100,5 +1258,172 @@ impl<'a, 'b> Iterator for CertificateChain<'a, 'b> {
             }
         }
         next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use der_parser::asn1_rs::Oid;
+
+    fn algorithm(oid: &ObjectIdentifier) -> AlgorithmIdentifier<'_> {
+        AlgorithmIdentifier::new(Oid::new(Cow::Borrowed(oid.as_bytes())), None)
+    }
+
+    #[test]
+    fn message_digest_cache() {
+        let message = b"yara-x";
+        let md2 = Md2::digest(message);
+        let sha256 = Sha256::digest(message);
+
+        let mut cache = MessageDigestCache::new(message);
+
+        // Wrong-length digest returns false without hashing.
+        let md2_alg = algorithm(&rfc5912::ID_MD_2);
+        assert!(!cache.verify(&md2_alg, sha256.as_slice()));
+        assert_eq!(cache.digests.len(), 0);
+
+        for oid in [rfc5912::ID_MD_2, rfc5912::MD_2_WITH_RSA_ENCRYPTION] {
+            let alg = algorithm(&oid);
+            assert!(cache.verify(&alg, md2.as_slice()));
+            assert!(!cache.verify(&alg, &[0; 16]));
+            assert!(!cache.verify(&alg, sha256.as_slice()));
+            assert!(verify_message_digest(&alg, message, md2.as_slice()));
+            assert!(!verify_message_digest(&alg, message, &[0; 16]));
+        }
+
+        // Alias OIDs for MD2 share a single cached digest entry.
+        assert_eq!(cache.digests.len(), 1);
+
+        for oid in [rfc5912::ID_SHA_256, rfc5912::SHA_256_WITH_RSA_ENCRYPTION]
+        {
+            let alg = algorithm(&oid);
+            assert!(cache.verify(&alg, sha256.as_slice()));
+            assert!(!cache.verify(&alg, md2.as_slice()));
+        }
+
+        assert_eq!(cache.digests.len(), 2);
+
+        // Unknown hashing algorithms never verify and don't hash anything.
+        let alg = algorithm(&rfc5912::RSA_ENCRYPTION);
+        assert!(!cache.verify(&alg, md2.as_slice()));
+        assert!(!cache.verify(&alg, &[]));
+        assert_eq!(cache.digests.len(), 2);
+    }
+
+    #[test]
+    fn cert_verification_cache() {
+        use crate::modules::utils::asn1::SignedData;
+
+        fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            if content.len() < 0x80 {
+                out.push(content.len() as u8);
+            } else {
+                let len = content.len().to_be_bytes();
+                let len = &len[len.iter().position(|&b| b != 0).unwrap()..];
+                out.push(0x80 | len.len() as u8);
+                out.extend_from_slice(len);
+            }
+            out.extend_from_slice(content);
+            out
+        }
+
+        fn cn(name: &[u8]) -> Vec<u8> {
+            let oid_cn = tlv(0x06, &[0x55, 0x04, 0x03]);
+            tlv(
+                0x30,
+                &tlv(0x31, &tlv(0x30, &[oid_cn, tlv(0x0c, name)].concat())),
+            )
+        }
+
+        fn dummy_cert(serial: u8, subject: &[u8], issuer: &[u8]) -> Vec<u8> {
+            let alg = tlv(
+                0x30,
+                &[
+                    tlv(0x06, rfc5912::SHA_256_WITH_RSA_ENCRYPTION.as_bytes()),
+                    vec![0x05, 0x00],
+                ]
+                .concat(),
+            );
+            let validity = tlv(
+                0x30,
+                &[tlv(0x17, b"200101000000Z"), tlv(0x17, b"300101000000Z")]
+                    .concat(),
+            );
+            let spki = tlv(0x30, &[alg.clone(), tlv(0x03, &[0x00])].concat());
+            let tbs = tlv(
+                0x30,
+                &[
+                    tlv(0xa0, &tlv(0x02, &[0x02])),
+                    tlv(0x02, &[serial]),
+                    alg.clone(),
+                    cn(issuer),
+                    validity,
+                    cn(subject),
+                    spki,
+                ]
+                .concat(),
+            );
+            tlv(0x30, &[tbs, alg, tlv(0x03, &[0x00])].concat())
+        }
+
+        // Two-cert chain: leaf (serial 1, issued by "root") -> root (serial 2,
+        // self-signed).
+        let raw =
+            [dummy_cert(1, b"leaf", b"root"), dummy_cert(2, b"root", b"root")]
+                .concat();
+        let (rem, certs) = SignedData::parse_certificates(&raw);
+        assert!(rem.is_empty());
+        assert_eq!(certs.len(), 2);
+
+        let mut cache = CertVerificationCache::default();
+        let leaf_chain = || CertificateChain::new(&certs, Some(&certs[0]));
+
+        // First walk fails (dummy SPKI) and caches the (leaf, root) link.
+        assert!(!leaf_chain().verify(&mut cache));
+        assert_eq!(cache.len(), 1);
+        let key = (certs[0].x509.as_raw(), certs[1].x509.as_raw());
+        assert_eq!(cache.get(&key), Some(&false));
+
+        // Flipping the cached entry proves subsequent walks read from cache
+        // instead of re-verifying the link.
+        cache.insert(key, true);
+        assert!(leaf_chain().verify(&mut cache));
+        assert_eq!(cache.len(), 1);
+
+        // `find_signing_cert` prefers an exact (issuer, serial) match over an
+        // earlier certificate that shares only the serial or only the issuer,
+        // and falls back to the first matching serial if no issuer matches.
+        let pool_raw = [
+            dummy_cert(1, b"attacker", b"attacker_ca"),
+            dummy_cert(2, b"decoy_same_issuer", b"real_ca"),
+            dummy_cert(1, b"victim", b"real_ca"),
+        ]
+        .concat();
+        let (rem, pool) = SignedData::parse_certificates(&pool_raw);
+        assert!(rem.is_empty());
+        assert_eq!(pool.len(), 3);
+
+        let real_ca = &pool[2].x509.tbs_certificate.issuer;
+        let attacker_ca = &pool[0].x509.tbs_certificate.issuer;
+
+        // Exact (issuer, serial) picks `victim` even though `attacker` has the
+        // same serial earlier and `decoy_same_issuer` has the same issuer earlier.
+        let found = find_signing_cert(&pool, real_ca, &BigUint::from(1u8));
+        assert_eq!(found.unwrap().x509.as_raw(), pool[2].x509.as_raw());
+
+        // Different serial with same issuer picks `decoy_same_issuer`.
+        let found = find_signing_cert(&pool, real_ca, &BigUint::from(2u8));
+        assert_eq!(found.unwrap().x509.as_raw(), pool[1].x509.as_raw());
+
+        // No exact (issuer, serial) match falls back to first cert with serial.
+        let found = find_signing_cert(&pool, attacker_ca, &BigUint::from(2u8));
+        assert_eq!(found.unwrap().x509.as_raw(), pool[1].x509.as_raw());
+
+        // Unknown serial returns None even if issuer exists.
+        assert!(
+            find_signing_cert(&pool, real_ca, &BigUint::from(99u8)).is_none()
+        );
     }
 }

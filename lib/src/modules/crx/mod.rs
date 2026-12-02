@@ -3,7 +3,6 @@
 This allows creating YARA rules based on metadata extracted from those files.
  */
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
 
 use crate::mods::prelude::*;
 use crate::modules::crx::Crx;
@@ -13,13 +12,13 @@ mod parser;
 #[cfg(test)]
 mod tests;
 
-thread_local!(
-    static PERMHASH_CACHE: RefCell<Option<String>> =
-        const { RefCell::new(None) };
-);
+/// Results memoized by the module's functions for the current scan.
+#[derive(Default)]
+struct Cache {
+    permhash: Option<String>,
+}
 
 fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<Crx, ModuleError> {
-    PERMHASH_CACHE.with(|cache| *cache.borrow_mut() = None);
     match parser::Crx::parse(data) {
         Ok(crx) => Ok(crx.into()),
         Err(_) => {
@@ -33,13 +32,9 @@ fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<Crx, ModuleError> {
 /// Returns the SHA-256 hash of the permissions in the manifest.
 #[module_export]
 fn permhash(ctx: &ScanContext) -> Option<Lowercase<FixedLenString<64>>> {
-    let cached = PERMHASH_CACHE.with(
-        |cache| -> Option<Lowercase<FixedLenString<64>>> {
-            cache.borrow().as_deref().map(|s| {
-                Lowercase::<FixedLenString<64>>::from_slice(ctx, s.as_bytes())
-            })
-        },
-    );
+    let cached = ctx.module_state::<Cache>().permhash.as_deref().map(|s| {
+        Lowercase::<FixedLenString<64>>::from_slice(ctx, s.as_bytes())
+    });
 
     if cached.is_some() {
         return cached;
@@ -59,9 +54,7 @@ fn permhash(ctx: &ScanContext) -> Option<Lowercase<FixedLenString<64>>> {
 
     let digest = hex::encode(sha256_hash.finalize());
 
-    PERMHASH_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(digest.clone());
-    });
+    ctx.module_state::<Cache>().permhash = Some(digest.clone());
 
     Some(Lowercase::<FixedLenString<64>>::new(digest))
 }

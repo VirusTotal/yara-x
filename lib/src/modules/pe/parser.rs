@@ -138,8 +138,21 @@ impl AuthenticodeHasher for PE<'_> {
             }
             + Self::SIZE_OF_DIR_ENTRY * Self::IMAGE_DIRECTORY_ENTRY_SECURITY;
 
-        let (_, cert_table_size, _) = self
+        let (cert_table_offset, cert_table_size, _) = self
             .get_dir_entry_data(Self::IMAGE_DIRECTORY_ENTRY_SECURITY, true)?;
+
+        // The size of the certificate table determines how much data at the
+        // end of the file is excluded from the hash, but it comes from the
+        // security entry in the data directory, which is not covered by the
+        // signature and can't be trusted. Make sure that the certificate
+        // table described by that entry ends exactly at the end of the file,
+        // otherwise data inserted before the table could be excluded from
+        // the hash by simply increasing the size in the entry.
+        if (cert_table_offset as usize).checked_add(cert_table_size as usize)?
+            != self.data.len()
+        {
+            return None;
+        }
 
         // Hash from start of the file to the checksum.
         digest.update(self.data.get(0..checksum_offset)?);
@@ -166,6 +179,14 @@ impl AuthenticodeHasher for PE<'_> {
         let mut sum_of_bytes_hashed =
             self.optional_hdr.size_of_headers as usize;
 
+        // Disjoint sections can't add up to more bytes than the file length.
+        // Cap the cumulative hashed bytes to `size_of_headers + file length`
+        // (preserving PEs where headers overlap the first section) so a file
+        // with up to `MAX_PE_SECTIONS` overlapping sections can't force the
+        // digest to re-hash the file up to 96 times.
+        let max_bytes_hashed =
+            sum_of_bytes_hashed.saturating_add(self.data.len());
+
         // Hash each section's data.
         for section in sections {
             let section_start = section.raw_data_offset as usize;
@@ -173,10 +194,14 @@ impl AuthenticodeHasher for PE<'_> {
             let section_end = section_start.saturating_add(section_size);
             let section_bytes = self.data.get(section_start..section_end)?;
 
-            digest.update(section_bytes);
-
             sum_of_bytes_hashed =
                 sum_of_bytes_hashed.checked_add(section_size)?;
+
+            if sum_of_bytes_hashed > max_bytes_hashed {
+                return None;
+            }
+
+            digest.update(section_bytes);
         }
 
         let extra_hash_len = self
@@ -569,6 +594,7 @@ impl<'a> PE<'a> {
 
     const MAX_PE_SECTIONS: usize = 96;
     const MAX_PE_IMPORTS: usize = 16384;
+    const MAX_PE_IMPORT_THUNKS: usize = 65536;
     const MAX_PE_EXPORTS: usize = 16384;
     const MAX_PE_RESOURCES: usize = 65536;
     const MAX_PE_RESOURCE_DIR_ENTRIES: usize = 1 << 18;
@@ -1580,9 +1606,14 @@ impl<'a> PE<'a> {
         let (_, _, cert_table) = self
             .get_dir_entry_data(Self::IMAGE_DIRECTORY_ENTRY_SECURITY, true)?;
 
+        // Share a single parser across all `WIN_CERTIFICATE` entries so the
+        // file digest cache, certificate verification cache, and total
+        // signature cap apply to the entire PE.
+        let mut authenticode_parser = AuthenticodeParser::new();
+
         // The certificate table is an array of WIN_CERTIFICATE structures.
         let signatures = fold_many0(
-            self.win_cert_parser(),
+            self.win_cert_parser(&mut authenticode_parser),
             Vec::new,
             |mut acc: Vec<_>, signatures| {
                 acc.extend(signatures);
@@ -1597,12 +1628,13 @@ impl<'a> PE<'a> {
     }
 
     /// Returns a parser that parses a WIN_CERTIFICATE structure.
-    fn win_cert_parser(
-        &self,
+    fn win_cert_parser<'b>(
+        &'b self,
+        authenticode_parser: &'b mut AuthenticodeParser<'a>,
     ) -> impl FnMut(
         &'a [u8],
     ) -> IResult<&'a [u8], Vec<AuthenticodeSignature<'a>>>
-    + '_ {
+    + 'b {
         move |input: &'a [u8]| {
             // Parse the WIN_CERTIFICATE structure.
             let (remainder, (length, _revision, _cert_type)) = (
@@ -1619,27 +1651,16 @@ impl<'a> PE<'a> {
                 })?;
 
             let (_, signature_data) = take(signature_length)(remainder)?;
-            let (_, signatures) = self.signature_parser()(signature_data)?;
+            let signatures = authenticode_parser
+                .parse(signature_data, self)
+                .map_err(|_| {
+                Err::Error(Error::new(signature_data, ErrorKind::Fail))
+            })?;
 
             // The next WIN_CERTIFICATE is aligned to the next 8-bytes boundary.
             let (remainder, _) = take(Self::round_up::<8, _>(length))(input)?;
 
             Ok((remainder, signatures))
-        }
-    }
-
-    /// Returns a parser that parses the PKCS#7 blob that containing an
-    /// Authenticode signature.
-    fn signature_parser(
-        &self,
-    ) -> impl FnMut(
-        &'a [u8],
-    ) -> IResult<&'a [u8], Vec<AuthenticodeSignature<'a>>>
-    + '_ {
-        move |input: &'a [u8]| {
-            let signatures = AuthenticodeParser::parse(input, self)
-                .map_err(|_| Err::Error(Error::new(input, ErrorKind::Fail)))?;
-            Ok((&[], signatures))
         }
     }
 
@@ -1895,6 +1916,15 @@ impl<'a> PE<'a> {
 
         let mut num_imported_funcs = 0;
 
+        // Import descriptors can point to any thunk table, including tables
+        // already used by or overlapping with other descriptors, and thunks
+        // that don't produce a valid function are not counted in
+        // `num_imported_funcs`. Without a cumulative cap on examined thunks, a
+        // small crafted import directory could force the parser to process
+        // `MAX_PE_IMPORTS` thunks for each of `MAX_PE_IMPORTS` descriptors.
+        // Bound the total number of thunks examined across all descriptors.
+        let mut remaining_thunks = Self::MAX_PE_IMPORT_THUNKS;
+
         for mut descriptor in import_descriptors.take(Self::MAX_PE_IMPORTS) {
             // If the values in the descriptor are virtual addresses, convert
             // them to relative virtual addresses (RVAs) by subtracting the
@@ -1950,9 +1980,11 @@ impl<'a> PE<'a> {
                 None => continue,
             };
 
+            let max_thunks = min(Self::MAX_PE_IMPORTS, remaining_thunks);
+
             let estimated_funcs = min(
                 thunks_slice.len() / if is_32_bits { 4 } else { 8 },
-                Self::MAX_PE_IMPORTS,
+                max_thunks,
             );
 
             // Parse the thunks, which are an array of 64-bits or 32-bits
@@ -1965,9 +1997,9 @@ impl<'a> PE<'a> {
 
             let mut funcs = Vec::with_capacity(estimated_funcs);
 
-            for (i, mut thunk) in
-                &mut thunks.take(Self::MAX_PE_IMPORTS).enumerate()
-            {
+            for (i, mut thunk) in &mut thunks.take(max_thunks).enumerate() {
+                remaining_thunks -= 1;
+
                 // If the most significant bit is set, this is an import by
                 // ordinal. The most significant bit depends on whether this
                 // is a 64-bits PE.
@@ -1977,17 +2009,6 @@ impl<'a> PE<'a> {
                     thunk & 0x8000000000000000 != 0
                 };
 
-                // Check that thunk doesn't exceed the maximum possible value.
-                // The maximum possible value occurs when the most significant
-                // bit is set (import by ordinal) and the ordinal number is
-                // 65535, which is the maximum possible ordinal.
-                let max_thunk =
-                    if is_32_bits { 0x8000ffff } else { 0x800000000000ffff };
-
-                if thunk > max_thunk {
-                    continue;
-                }
-
                 let mut func = ImportedFunc {
                     rva: descriptor.import_address_table.saturating_add(
                         (i * if is_32_bits { 4 } else { 8 }) as u32,
@@ -1996,6 +2017,11 @@ impl<'a> PE<'a> {
                 };
 
                 if import_by_ordinal {
+                    // The ordinal number is in the lower 16 bits. The bits
+                    // between the ordinal number and the most significant bit
+                    // are reserved and should be zero, but the Windows loader
+                    // ignores them, so thunks where some of those bits are set
+                    // must not be discarded.
                     let ordinal = (thunk & 0xffff) as u16;
                     func.ordinal = Some(ordinal);
                     func.name = ord_to_name(import_dll, ordinal);
@@ -2026,7 +2052,9 @@ impl<'a> PE<'a> {
                 imported_funcs.push((dll_name, funcs));
             }
 
-            if num_imported_funcs >= Self::MAX_PE_IMPORTS {
+            if num_imported_funcs >= Self::MAX_PE_IMPORTS
+                || remaining_thunks == 0
+            {
                 break;
             }
         }
@@ -2212,20 +2240,32 @@ impl<'a> PE<'a> {
 
         // Create a vector with one item per exported function. Items in the
         // array initially have function RVA and ordinal only.
+        //
+        // The ordinal base is an arbitrary value taken from the file, so
+        // `base + index` may not fit in 32 bits. In such cases the ordinal
+        // wraps around, but the function is not discarded, as it can still
+        // be exported by name. Names are associated to functions through
+        // their index in `address_of_functions`, regardless of the base.
         let mut exported_funcs = Vec::with_capacity(num_exports);
         for (i, rva) in func_rvas.take(num_exports).enumerate() {
-            if let Some(ordinal) = exports.base.checked_add(i as u32) {
-                exported_funcs.push(ExportedFunc {
-                    rva,
-                    ordinal,
-                    ..Default::default()
-                });
-            }
+            exported_funcs.push(ExportedFunc {
+                rva,
+                ordinal: exports.base.wrapping_add(i as u32),
+                ..Default::default()
+            });
         }
 
-        let names = self
-            .parse_at_rva(exports.address_of_names, count(le_u32, num_names))
-            .unwrap_or_default();
+        // `number_of_names` can be larger than the number of entries actually
+        // present in the file (e.g. when the array sits at the end of a
+        // section that is larger in memory than on disk, or the file is
+        // truncated). Read the entries that are available instead of
+        // discarding all of them.
+        let names: Vec<u32> = iterator(
+            self.data_at_rva(exports.address_of_names).unwrap_or_default(),
+            le_u32::<&[u8], Error>,
+        )
+        .take(num_names)
+        .collect();
 
         let name_ordinals = self
             .data_at_rva(exports.address_of_name_ordinals)
@@ -2248,9 +2288,10 @@ impl<'a> PE<'a> {
 
         // Set the name field for each exported function, if they are exported
         // by name.
-        for f in exported_funcs.iter_mut() {
-            // Find the index of the ordinal.
-            if let Ok(ordinal) = u16::try_from(f.ordinal - exports.base)
+        for (i, f) in exported_funcs.iter_mut().enumerate() {
+            // Find the index of the ordinal. The ordinal relative to
+            // `exports.base` is the function's index in `exported_funcs`.
+            if let Ok(ordinal) = u16::try_from(i)
                 && let Some(idx) = name_index_by_ordinal.get(&ordinal)
                 && let Some(name_rva) = names.get(*idx)
             {

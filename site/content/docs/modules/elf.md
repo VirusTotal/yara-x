@@ -100,7 +100,7 @@ This is the structure of each item in the `dynamic` array.
 
 | Field | Type                    |
 |-------|-------------------------|
-| type  | [DynType](#elf-DynType) |
+| type  | [DynType](#dyntype)     |
 | val   | integer                 |
 
 ### Section
@@ -306,10 +306,11 @@ These are the possible values of the `osabi` field.
 | OSABI_HPUX       | 1     | Hewlett-Packard HP-UX           |
 | OSABI_NETBSD     | 2     | NetBSD                          |
 | OSABI_LINUX      | 3     | GNU Linux                       |
+| OSABI_GNU_HURD   | 4     | GNU Hurd                        |
 | OSABI_SOLARIS    | 6     | Sun Solaris                     |
 | OSABI_AIX        | 7     | AIX                             |
 | OSABI_IRIX       | 8     | IRIX                            |
-| OSABI_FREEBSD    | 9     | FreeBSD                         |
+| OSABI_FREE_BSD   | 9     | FreeBSD                         |
 | OSABI_TRU64      | 10    | Compaq TRU64 UNIX               |
 | OSABI_MODESTO    | 11    | Novell Modesto                  |
 | OSABI_OPENBSD    | 12    | Open BSD                        |
@@ -331,6 +332,38 @@ import "elf"
 rule SolarisELF {
     condition:
         elf.osabi == elf.OSABI_SOLARIS
+}
+```
+
+### SectionFlags
+
+Possible flags in the `flags` field of the `Section` structure.
+
+| Name                 | Value | Description                              |
+|----------------------|-------|------------------------------------------|
+| SHF_WRITE            | 0x001 | Section is writable                      |
+| SHF_ALLOC            | 0x002 | Section is present during execution      |
+| SHF_EXECINSTR        | 0x004 | Section contains executable instructions |
+| SHF_MERGE            | 0x010 | Section might be merged                  |
+| SHF_STRINGS          | 0x020 | Section contains null-terminated strings |
+| SHF_INFO_LINK        | 0x040 | `sh_info` contains SHT index             |
+| SHF_LINK_ORDER       | 0x080 | Preserve order after combining           |
+| SHF_OS_NONCONFORMING | 0x100 | Non-standard OS specific handling        |
+| SHF_GROUP            | 0x200 | Section is member of a group             |
+| SHF_TLS              | 0x400 | Section holds thread-local data          |
+| SHF_COMPRESSED       | 0x800 | Section with compressed data             |
+
+#### Example
+
+```
+import "elf"
+
+rule WritableExecutableSection {
+    condition:
+        for any section in elf.sections : (
+           section.flags & elf.SHF_WRITE != 0 and
+           section.flags & elf.SHF_EXECINSTR != 0
+        )
 }
 ```
 

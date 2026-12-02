@@ -1817,6 +1817,71 @@ fn test_scan_deep_docm_zip_and_vba() {
     );
 }
 
+#[test]
+#[cfg(feature = "hash-module")]
+fn test_host_calls_scan_timeout() {
+    use std::fmt::Write;
+    use std::time::Duration;
+
+    // Build a rule whose condition is a long sequence of calls to `hash.md5`
+    // without any loop. Each call hashes a different range of the scanned
+    // data, so that results are not retrieved from the module's cache and
+    // every call is expensive. The WASM code produced for this condition
+    // doesn't have any loop header where the WASM runtime could check the
+    // epoch deadline, therefore the timeout must be detected when `hash.md5`
+    // returns.
+    let mut rule = String::from("import \"hash\"\nrule test { condition:\n");
+    for i in 0..500 {
+        writeln!(rule, r#"hash.md5({i}, filesize - {i}) != "" and"#).unwrap();
+    }
+    rule.push_str("true }");
+
+    let rules = crate::compile(rule.as_str()).unwrap();
+
+    let mut scanner = Scanner::new(&rules);
+    scanner.set_timeout(Duration::from_secs(1));
+
+    let data = vec![b'a'; 8_000_000];
+
+    let err = scanner.scan(&data).unwrap_err();
+    assert_eq!(err.to_string(), "timeout");
+}
+
+#[test]
+fn test_chained_pattern_scan_timeout() {
+    use std::time::{Duration, Instant};
+
+    // The greedy regexp splits into `abcd` chained to `\w+ijkl`. The single
+    // `ijkl` atom at the end of the buffer produces 4,000 backward tail
+    // matches (one per preceding `z`), each invoking `verify_chain_of_matches`
+    // over 400,000 unconfirmed heads inside one atom-match callback. The scan
+    // timeout must still be honored promptly.
+    let rules = crate::compile(
+        r#"
+        rule test {
+            strings:
+                $a = /abcd.*\w+ijkl/s
+            condition:
+                $a
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut scanner = Scanner::new(&rules);
+    scanner.set_timeout(Duration::from_secs(1));
+
+    let mut data = b"abcd".repeat(400_000);
+    data.extend(vec![b'z'; 4_000]);
+    data.extend(b"ijkl");
+
+    let start = Instant::now();
+    let err = scanner.scan(&data).unwrap_err();
+
+    assert_eq!(err.to_string(), "timeout");
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
 #[cfg(feature = "test_proto2-module")]
 #[test]
 fn runtime_string_from_large_slice() {
@@ -1841,6 +1906,41 @@ fn runtime_string_from_large_slice() {
     let mut scanner = Scanner::new(&rules);
     let results = scanner.scan(&data).unwrap();
     assert_eq!(results.matching_rules().len(), 2);
+}
+
+#[cfg(feature = "test_proto2-module")]
+#[test]
+fn map_keys_are_not_copied_on_each_iteration() {
+    let rules = crate::compile(
+        r#"
+        import "test_proto2"
+        rule test {
+            condition:
+                for all i in (1..1000) : (
+                    for all key, value in test_proto2.map_string_string : (
+                        key == "foo" and value == "FOO" and i > 0
+                    )
+                    and
+                    for all key, value in test_proto2.map_string_int64 : (
+                        key == "one" and value == 1
+                    )
+                    and
+                    for all key, value in test_proto2.map_string_struct : (
+                        key == "foo" and value.nested_int64_one == 1
+                    )
+                )
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut scanner = Scanner::new(&rules);
+    let results = scanner.scan(b"").unwrap();
+    assert_eq!(results.matching_rules().len(), 1);
+
+    // Iterating string-keyed maps must reuse each key's stored `Rc<BString>`
+    // instead of inserting a fresh copy into `runtime_objects` per iteration.
+    assert!(scanner.ctx.get_mut().runtime_objects.len() < 20);
 }
 
 #[test]
@@ -1938,9 +2038,6 @@ fn set_module_output_partial_pe() {
 
     let mut scanner = Scanner::new(&rules);
 
-    // Run a normal scan first so `pe::main` clears thread-local caches.
-    let _ = scanner.scan(b"").unwrap();
-
     let mut pe_data = Box::new(mods::PE::new());
     pe_data.set_is_pe(true);
     pe_data.set_file_alignment(0x200);
@@ -1996,9 +2093,54 @@ fn set_module_output_partial_pe() {
 
     let raw = valid_pe.write_to_bytes().unwrap();
     let mut scanner = Scanner::new(&imphash_rules);
-    let _ = scanner.scan(b"").unwrap();
     scanner.set_module_output_raw("pe", &raw).unwrap();
     assert_eq!(scanner.scan(b"").unwrap().matching_rules().len(), 1);
+}
+
+#[cfg(feature = "pe-module")]
+#[test]
+fn set_module_output_memoized_functions() {
+    let rules = crate::compile(
+        r#"
+        import "pe"
+        rule kernel32 {
+            condition:
+                pe.imphash() == "ac5547a4cef5a0a41523374a369ff4b1"
+        }
+        rule ws2_32 {
+            condition:
+                pe.imphash() == "6217fed3c6a12f3833129136c01a630c"
+        }
+        "#,
+    )
+    .unwrap();
+
+    let pe_importing = |library: &str, function: &str| {
+        let mut func = mods::pe::Function::new();
+        func.set_name(function.to_string());
+        let mut import = mods::pe::Import::new();
+        import.set_library_name(library.to_string());
+        import.functions.push(func);
+        let mut pe_data = Box::new(mods::PE::new());
+        pe_data.set_is_pe(true);
+        pe_data.import_details.push(import);
+        pe_data
+    };
+
+    let mut scanner = Scanner::new(&rules);
+
+    // `pe::main` is skipped when the host supplies the module output; the
+    // imphash memoized for the first scan must not leak into the second.
+    for (library, function, expected_rule) in [
+        ("kernel32.dll", "CreateFileA", "kernel32"),
+        ("ws2_32.dll", "connect", "ws2_32"),
+    ] {
+        scanner.set_module_output(pe_importing(library, function)).unwrap();
+        let results = scanner.scan(b"").unwrap();
+        let matching_rules: Vec<_> =
+            results.matching_rules().map(|rule| rule.identifier()).collect();
+        assert_eq!(matching_rules, [expected_rule]);
+    }
 }
 
 #[test]
@@ -2455,4 +2597,60 @@ fn chained_patterns_distance_precheck() {
     block_scanner.scan(1_000_000, &data).unwrap();
     let block_results = block_scanner.finish().unwrap();
     assert_eq!(block_results.matching_rules().len(), 1);
+}
+
+#[test]
+fn console_log_borrowed_bufwriter() {
+    use std::io::{BufWriter, Write};
+
+    fn assert_unpin<T: Unpin>() {}
+    fn assert_covariant<'a>(s: Scanner<'static>) -> Scanner<'a> {
+        s
+    }
+    fn assert_blocks_covariant<'a>(
+        s: crate::blocks::Scanner<'static>,
+    ) -> crate::blocks::Scanner<'a> {
+        s
+    }
+
+    assert_unpin::<Scanner<'_>>();
+    assert_unpin::<crate::blocks::Scanner<'_>>();
+    let _ = (assert_covariant, assert_blocks_covariant);
+
+    let rules = crate::compile(
+        r#"
+        import "console"
+        rule test {
+            condition:
+                console.log("hello from the rule")
+        }
+        "#,
+    )
+    .unwrap();
+
+    // Valid drop order: `log` is declared before `scanner`, so `scanner`
+    // (and the `BufWriter` inside its `console_log` callback) drops and
+    // flushes into `log` before `log` is read or dropped.
+    let mut log = b"console output:\n".to_vec();
+    {
+        let mut scanner = Scanner::new(&rules);
+        let mut writer = BufWriter::new(&mut log);
+        scanner.console_log(move |msg| {
+            writeln!(writer, "{msg}").unwrap();
+        });
+        scanner.scan(b"some data").unwrap();
+    }
+    assert_eq!(log, b"console output:\nhello from the rule\n");
+
+    let mut block_log = b"console output:\n".to_vec();
+    {
+        let mut scanner = crate::blocks::Scanner::new(&rules);
+        let mut writer = BufWriter::new(&mut block_log);
+        scanner.console_log(move |msg| {
+            writeln!(writer, "{msg}").unwrap();
+        });
+        scanner.scan(0, b"some data").unwrap();
+        scanner.finish().unwrap();
+    }
+    assert_eq!(block_log, b"console output:\nhello from the rule\n");
 }

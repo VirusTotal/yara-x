@@ -209,8 +209,14 @@ impl<'a> SignedData<'a> {
             })
             .map_err(|_| BerValueError)?;
 
+        // The CRLs are not used, so the content of the field is skipped
+        // without being parsed. `RevocationInfoChoices` is a `SET OF` that
+        // can be empty or contain multiple items, so it must not be parsed
+        // as a single BER element.
         let (remainder, _revocation_info) = OptTaggedParser::from(1)
-            .parse_ber(remainder, |_, data| parse_ber_any(data))?;
+            .parse_ber(remainder, |_, _| -> BerResult<'_, ()> {
+                Ok((&[], ()))
+            })?;
 
         let (remainder, signer_infos) =
             parse_ber_set_of_v(SignerInfo::parse)(remainder)?;
@@ -407,7 +413,9 @@ impl<'a> SignerInfo<'a> {
         loop {
             remainder = match Attribute::parse(remainder) {
                 Ok((remainder, attr)) => {
-                    attributes.push(attr);
+                    // `attr` is `None` when the attribute's OID can't be
+                    // represented as an `ObjectIdentifier`; ignore it.
+                    attributes.extend(attr);
                     remainder
                 }
                 Err(Incomplete(_)) => return Ok((remainder, attributes)),
@@ -444,20 +452,27 @@ pub struct Attribute<'a> {
 }
 
 impl<'a> Attribute<'a> {
-    pub fn parse(input: &'a [u8]) -> BerResult<'a, Self> {
+    /// Parses an [`Attribute`].
+    ///
+    /// Returns `None` if the attribute is well-formed DER but its OID can't be
+    /// represented as a `const_oid` [`ObjectIdentifier`] (for example, OIDs
+    /// under root arc `2` with a second arc `>= 40` like `2.40.1`, UUID-based
+    /// OIDs under `2.25`, or encodings longer than 39 bytes).
+    ///
+    /// None of the attributes inspected by Authenticode parsing use such OIDs,
+    /// and unsigned attributes can be added without invalidating a signature,
+    /// so treating them as a parse error would discard valid signatures.
+    pub fn parse(input: &'a [u8]) -> BerResult<'a, Option<Self>> {
         parse_ber_sequence_defined_g(|data: &[u8], _| {
             let (remainder, attr_type) = parse_ber_oid(data)?;
             let (remainder, attr_values) =
                 parse_ber_set_of_v(parse_ber_any)(remainder)?;
 
-            Ok((
-                remainder,
-                Self {
-                    attr_type: oid_to_object_identifier(attr_type.as_oid()?)
-                        .map_err(|_| BerValueError)?,
-                    attr_values,
-                },
-            ))
+            let attr = oid_to_object_identifier(attr_type.as_oid()?)
+                .ok()
+                .map(|attr_type| Self { attr_type, attr_values });
+
+            Ok((remainder, attr))
         })(input)
     }
 }
@@ -690,4 +705,81 @@ fn string_from_utf16be(v: &[u8]) -> Option<String> {
         char::decode_utf16(codepoints).collect::<Result<_, _>>().ok()?;
 
     Some(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_data_crls() {
+        // Minimal `SignedData` fields preceding `crls`: version (1),
+        // empty digestAlgorithms, and encapContentInfo (data OID + empty
+        // octet string).
+        let head = [
+            0x02, 0x01, 0x01, 0x31, 0x00, 0x30, 0x0f, 0x06, 0x09, 0x2a, 0x86,
+            0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x02, 0x04, 0x00,
+        ];
+        // Empty `signerInfos`.
+        let tail = [0x31, 0x00];
+
+        // `crls` is an optional `SET OF` that may be absent, empty, or have
+        // one or more items.
+        let crls_cases: [&[u8]; 4] = [
+            &[],
+            &[0xa1, 0x00],
+            &[0xa1, 0x02, 0x30, 0x00],
+            &[0xa1, 0x04, 0x30, 0x00, 0x30, 0x00],
+        ];
+
+        for crls in crls_cases {
+            let data = [&head[..], crls, &tail[..]].concat();
+            let (remainder, signed_data) =
+                SignedData::parse_inner(&data).unwrap();
+            assert!(remainder.is_empty());
+            assert_eq!(signed_data.version, 1);
+        }
+    }
+
+    #[test]
+    fn attributes_with_unsupported_oid() {
+        use const_oid::db::rfc5911;
+
+        // Each attribute has an empty OCTET STRING as its only value.
+        #[rustfmt::skip]
+        let attrs = [
+            // 2.40.1 (second arc >= 40 under root arc 2).
+            0x30, 0x08, 0x06, 0x02, 0x78, 0x01, 0x31, 0x02, 0x04, 0x00,
+            // 2.25.329800735698586629295641978511506172918 (UUID arc).
+            0x30, 0x1a, 0x06, 0x14, 0x69, 0x83, 0xf0, 0x9d, 0xa7, 0xeb, 0xcf,
+            0xde, 0xe0, 0xc7, 0xa1, 0xa7, 0xb2, 0xc0, 0x94, 0x8c, 0xc8, 0xf9,
+            0xd7, 0x76, 0x31, 0x02, 0x04, 0x00,
+            // 1.3.6.1.4.1.99999 followed by 32 `.1` arcs (40-byte OID).
+            0x30, 0x2e, 0x06, 0x28, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x86, 0x8d,
+            0x1f, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x31, 0x02, 0x04, 0x00,
+            // 1.2.840.113549.1.9.4 (messageDigest).
+            0x30, 0x0f, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01,
+            0x09, 0x04, 0x31, 0x02, 0x04, 0x00,
+        ];
+
+        let (remainder, attrs) =
+            SignerInfo::parse_attributes(attrs.as_slice()).unwrap();
+
+        assert!(remainder.is_empty());
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(attrs[0].attr_type, rfc5911::ID_MESSAGE_DIGEST);
+        assert_eq!(attrs[0].attr_values.len(), 1);
+    }
+
+    #[test]
+    fn malformed_attributes() {
+        // The attribute values field is a SEQUENCE (0x30) instead of a SET.
+        let attrs =
+            [0x30, 0x08, 0x06, 0x02, 0x77, 0x01, 0x30, 0x02, 0x04, 0x00];
+
+        assert!(SignerInfo::parse_attributes(attrs.as_slice()).is_err());
+    }
 }
