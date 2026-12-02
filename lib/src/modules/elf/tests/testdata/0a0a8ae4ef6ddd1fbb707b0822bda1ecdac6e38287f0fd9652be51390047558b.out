@@ -9,7 +9,7 @@ number_of_sections: 0
 number_of_segments: 12
 symtab_entries: 0
 dynsym_entries: 0
-dynamic_section_entries: 3
+dynamic_section_entries: 19
 segments:
   - type: -905969663
     flags: 0x5  # PF_X | PF_R
@@ -108,9 +108,41 @@ segments:
     memory_size: 2864
     alignment: 1
 dynamic:
-  - type: 177145
-    val: 177151
-  - type: 177156
-    val: 177161
-  - type: 177170
-    val: 177178
+  - type: DT_INIT_ARRAYSZ
+    val: 8
+  - type: DT_FINI_ARRAY
+    val: 218328
+  - type: DT_FINI_ARRAYSZ
+    val: 8
+  - type: 1879047925
+    val: 840
+  - type: DT_STRTAB
+    val: 7984
+  - type: DT_SYMTAB
+    val: 2152
+  - type: DT_STRSZ
+    val: 4262
+  - type: DT_SYMENT
+    val: 24
+  - type: DT_RELA
+    val: 13360
+  - type: DT_RELASZ
+    val: 6576
+  - type: DT_RELAENT
+    val: 24
+  - type: DT_VERDEF
+    val: 12736
+  - type: DT_VERDEFNUM
+    val: 7
+  - type: DT_FLAGS
+    val: 8
+  - type: DT_FLAGS_1
+    val: 1
+  - type: DT_VERNEED
+    val: 12976
+  - type: DT_VERNEEDNUM
+    val: 3
+  - type: DT_VERSYM
+    val: 12246
+  - type: DT_RELACOUNT
+    val: 123

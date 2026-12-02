@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::mem;
 use std::ops::Range;
 
@@ -108,6 +109,7 @@ impl ElfParser {
 
         let segments = self.parse_segments(&ehdr, elf);
         let sections = self.parse_sections(&ehdr, elf);
+        let mut load_map = None;
 
         for s in segments.iter().flatten() {
             let mut segment = elf::Segment::new();
@@ -128,11 +130,20 @@ impl ElfParser {
             if s.type_ == Self::ELF_PT_DYNAMIC
                 && self.result.dynamic.len() < Self::MAX_DYNAMIC_ENTRIES
             {
+                let load_map = load_map.get_or_insert_with(|| {
+                    LoadMap::from_segments(
+                        segments.as_deref().unwrap_or(&[]),
+                        elf.len(),
+                    )
+                });
                 let rem =
                     Self::MAX_DYNAMIC_ENTRIES - self.result.dynamic.len();
-                self.result
-                    .dynamic
-                    .extend(self.parse_dyn_entries(elf, s, rem));
+                self.result.dynamic.extend(self.parse_dyn_entries(
+                    elf,
+                    load_map,
+                    s,
+                    rem,
+                ));
             }
         }
 
@@ -620,17 +631,41 @@ impl ElfParser {
         Some(String::from_utf8_lossy(str_bytes).into_owned())
     }
 
+    /// Returns the slice where the dynamic table described by the `PT_DYNAMIC`
+    /// segment `s` begins.
+    ///
+    /// At runtime the dynamic linker locates the dynamic table by `p_vaddr` in
+    /// the memory image mapped from `PT_LOAD` segments and reads entries until
+    /// `DT_NULL`, ignoring `PT_DYNAMIC`'s `p_offset` and `p_filesz`. We mirror
+    /// that lookup via `load_map` and read up to `DT_NULL` (or EOF / cap).
+    /// When no `PT_LOAD` segment backs `p_vaddr` (for example in stripped
+    /// debuginfo files produced by `objcopy --only-keep-debug`, where
+    /// `p_filesz` is 0, or in segment-less synthetic ELFs), we fall back to
+    /// `p_offset` and `p_filesz` clamped at EOF instead of dropping the table.
+    fn dyn_table<'a>(
+        elf: &'a [u8],
+        load_map: &LoadMap,
+        s: &Phdr,
+    ) -> Option<&'a [u8]> {
+        match load_map.translate(s.virt_addr) {
+            Some(offset) => elf.get(offset..),
+            None => {
+                let range = s.offset_range()?;
+                elf.get(range.start..range.end.min(elf.len()))
+            }
+        }
+    }
+
     fn parse_dyn_entries(
         &self,
         elf: &[u8],
+        load_map: &LoadMap,
         s: &Phdr,
         max_entries: usize,
     ) -> Vec<elf::Dyn> {
         let mut result = vec![];
 
-        if let Some(range) = s.offset_range()
-            && let Some(segment_data) = elf.get(range)
-        {
+        if let Some(segment_data) = Self::dyn_table(elf, load_map, s) {
             // Parse tuples (tag, value) until the final marker with
             // tag == ELF_DT_NULL is found, or `max_entries` is reached.
             let tuples = iterator(
@@ -656,6 +691,139 @@ impl ElfParser {
         }
 
         result
+    }
+}
+
+/// Disjoint virtual-address-to-file-offset map built from `PT_LOAD` segments.
+///
+/// Each entry `start -> (end, file_offset)` covers `[start, end)` with
+/// `start < end` and `file_offset + (end - start) <= file_len`. Segments are
+/// applied in program-header table order so later mappings replace earlier
+/// ones at overlapping addresses, matching loader semantics.
+///
+/// Each segment adds at most two intervals (itself plus at most one split
+/// tail), so construction over `L` segments is `O(L log L)` amortized and each
+/// lookup is `O(log L)`.
+struct LoadMap(BTreeMap<u64, (u64, u64)>);
+
+impl LoadMap {
+    const PAGE_SIZE: u64 = 0x1000;
+    const PAGE_MASK: u64 = Self::PAGE_SIZE - 1;
+
+    fn page_align_up(addr: u64) -> u64 {
+        let rem = addr & Self::PAGE_MASK;
+        if rem == 0 {
+            addr
+        } else {
+            addr.saturating_add(Self::PAGE_SIZE - rem)
+        }
+    }
+
+    fn from_segments(segments: &[Phdr], file_len: usize) -> Self {
+        let mut map = Self(BTreeMap::new());
+        let file_len = file_len as u64;
+
+        for s in segments {
+            if s.type_ != ElfParser::ELF_PT_LOAD || s.file_size == 0 {
+                continue;
+            }
+
+            let Some(raw_file_end) = s.virt_addr.checked_add(s.file_size)
+            else {
+                continue;
+            };
+
+            // The kernel maps file-backed segments at 4 KiB page boundaries
+            // when `p_vaddr` and `p_offset` are congruent modulo PAGE_SIZE:
+            // the start rounds down, and trailing bytes in the last page stay
+            // file-backed unless `p_memsz > p_filesz` zeroes them for `.bss`.
+            let page_off = s.virt_addr & Self::PAGE_MASK;
+            let page_aligned = (s.offset & Self::PAGE_MASK) == page_off
+                && s.offset >= page_off;
+
+            let (map_vaddr, map_off) = if page_aligned {
+                (s.virt_addr - page_off, s.offset - page_off)
+            } else {
+                (s.virt_addr, s.offset)
+            };
+
+            let Some(avail) = file_len.checked_sub(map_off) else {
+                continue;
+            };
+
+            let file_backed_end = if page_aligned && s.mem_size <= s.file_size {
+                Self::page_align_up(raw_file_end)
+            } else {
+                raw_file_end
+            };
+
+            let mapped_len = (file_backed_end - map_vaddr).min(avail);
+            if mapped_len > 0 {
+                map.insert(map_vaddr, map_vaddr + mapped_len, map_off);
+            }
+
+            // Clear any earlier mappings covered by this segment's zero-filled
+            // `.bss` tail.
+            if s.mem_size > s.file_size
+                && let Some(raw_mem_end) = s.virt_addr.checked_add(s.mem_size)
+            {
+                let bss_end = if page_aligned {
+                    Self::page_align_up(raw_mem_end)
+                } else {
+                    raw_mem_end
+                };
+                if bss_end > raw_file_end {
+                    map.clear_range(raw_file_end, bss_end);
+                }
+            }
+        }
+
+        map
+    }
+
+    fn clear_range(&mut self, start: u64, end: u64) {
+        debug_assert!(start < end);
+
+        let tail = if let Some((&prev_start, prev_val)) =
+            self.0.range_mut(..start).next_back()
+            && prev_val.0 > start
+        {
+            let (prev_end, prev_off) = *prev_val;
+            prev_val.0 = start;
+            (prev_end > end)
+                .then(|| (end, (prev_end, prev_off + (end - prev_start))))
+        } else {
+            None
+        };
+
+        if let Some((tail_start, tail_val)) = tail {
+            self.0.insert(tail_start, tail_val);
+            return;
+        }
+
+        while let Some((&k, &(old_end, old_off))) =
+            self.0.range(start..end).next()
+        {
+            self.0.remove(&k);
+            if old_end > end {
+                self.0.insert(end, (old_end, old_off + (end - k)));
+                break;
+            }
+        }
+    }
+
+    fn insert(&mut self, start: u64, end: u64, file_off: u64) {
+        self.clear_range(start, end);
+        self.0.insert(start, (end, file_off));
+    }
+
+    fn translate(&self, vaddr: u64) -> Option<usize> {
+        self.0
+            .range(..=vaddr)
+            .next_back()
+            .and_then(|(&start, &(end, file_off))| {
+                (vaddr < end).then(|| (file_off + (vaddr - start)) as usize)
+            })
     }
 }
 
@@ -721,11 +889,14 @@ struct Phdr {
 
 impl Phdr {
     /// Returns the range that occupies the segment within the ELF file.
+    ///
+    /// Uses saturating addition so an overflowing `file_size` ends at
+    /// `usize::MAX`, letting callers clamp to `elf.len()` when reading up to
+    /// EOF while still failing unclamped `slice::get` calls.
     pub fn offset_range(&self) -> Option<Range<usize>> {
         let start = usize::try_from(self.offset).ok()?;
-        let size = usize::try_from(self.file_size).ok()?;
-        let end = start.checked_add(size)?;
-        Some(start..end)
+        let size = usize::try_from(self.file_size).unwrap_or(usize::MAX);
+        Some(start..start.saturating_add(size))
     }
 
     /// Returns the segment's virtual address range.
