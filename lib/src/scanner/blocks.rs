@@ -48,13 +48,16 @@ use crate::{Rules, ScanError, ScanResults, Variable};
 /// file. This makes it useful for streaming or memory-constrained scenarios,
 /// but it comes with important limitations compared to standard scanning:
 ///
-/// 1) Modules won't work. Parsers for structured formats (e.g., PE, ELF)
-///    require access to the entire file and cannot be applied in block
-///    scanning mode.
+/// 1) Modules that look at the scanned data won't work. Parsers for
+///    structured formats (e.g., PE, ELF) require access to the entire file
+///    and cannot be applied in block scanning mode, so their fields are
+///    `undefined`. Module functions that don't look at the scanned data, like
+///    the ones in the `string` and `time` modules, are unaffected.
 /// 2) Other modules like `hash` won't work either, as they require access to
 ///    all the scanned data during the evaluation of the rule's condition,
 ///    something that can't be guaranteed in block scanning mode. The hash
-///    functions will return `undefined` when used in a multi-block context.
+///    functions return `undefined` in block scanning mode, even when all the
+///    data is passed in a single block.
 /// 3) Built-in functions like `uint8`, `uint16`, `uint32`, etc., have the
 ///    same limitation. They also return `undefined` in block scanning mode.
 /// 4) The `filesize` keyword returns `undefined` in block scanning mode.
@@ -738,6 +741,49 @@ mod tests {
         let results = scanner.finish().unwrap();
 
         assert_eq!(results.matching_rules().len(), 1);
+
+        // Also undefined once blocks have actually been scanned, not only on
+        // an empty stream.
+        let mut scanner = Scanner::new(&rules);
+        let results = scanner
+            .scan(0, b"01")
+            .unwrap()
+            .scan(2, b"23")
+            .unwrap()
+            .finish()
+            .unwrap();
+
+        assert_eq!(results.matching_rules().len(), 1);
+    }
+
+    #[test]
+    fn block_scanner_integer_functions() {
+        // `uint8` and friends read the scanned data, which is not available as
+        // a whole in block scanning mode, so they are undefined there and a
+        // rule that depends on them can't match. Undefinedness propagates, so
+        // negating the comparison does not bring the rule back.
+        let rules = compile(
+            r#"
+            rule eq { condition: uint8(0) == 0x4d }
+            rule is_defined { condition: defined uint8(0) }
+            rule negated { condition: not (uint8(0) == 0x4d) }
+            rule wider { condition: defined uint32be(0) }"#,
+        )
+        .unwrap();
+
+        // The normal scanner reaches a verdict on all four conditions, three
+        // of them true. That is what makes the block scanner's silence below
+        // meaningful rather than vacuous.
+        let mut scanner = crate::Scanner::new(&rules);
+        let results = scanner.scan(b"MZ\x90\x00").unwrap();
+
+        assert_eq!(results.matching_rules().len(), 3);
+
+        let mut scanner = Scanner::new(&rules);
+        let results =
+            scanner.scan(0, b"MZ\x90\x00").unwrap().finish().unwrap();
+
+        assert_eq!(results.matching_rules().len(), 0);
     }
 
     #[test]
