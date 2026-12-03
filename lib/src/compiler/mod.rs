@@ -2492,23 +2492,13 @@ impl Compiler<'_> {
         // If the regexp can't be split then `head` is the whole regexp.
         let (head, tail) = pattern.hir.split_at_large_gaps();
 
-        // With `/i` or `nocase` the regexp parser already makes letters
-        // case-insensitive, `/abc/i` is translated into `[aA][bB][cC]`. Any
-        // literal that remains in the HIR either has no letters at all, or
-        // comes from some part of the regexp where the `i` flag was turned
-        // off, like in `/(?-i:abc)/i`. In both cases the literal must be
-        // matched as it is, so the `Nocase` flag is not passed down to
-        // `c_chain` and `c_alternation_literal`.
-        let mut literal_flags = pattern.flags;
-        literal_flags.remove(PatternFlags::Nocase);
-
         if !tail.is_empty() {
             // The pattern was split into multiple chained regexps.
             return self.c_chain(
                 pattern_id,
                 &head,
                 &tail,
-                literal_flags,
+                pattern.flags,
                 span,
             );
         }
@@ -2524,7 +2514,7 @@ impl Compiler<'_> {
                 pattern_id,
                 head,
                 pattern.anchored_at,
-                literal_flags,
+                pattern.flags,
             );
         }
 
@@ -2532,10 +2522,6 @@ impl Compiler<'_> {
         // multiple chained patterns, and is neither a literal nor alternation
         // of literals. Most patterns fall in this category.
         let mut flags = SubPatternFlags::empty();
-
-        if pattern.flags.contains(PatternFlags::Nocase) {
-            flags.insert(SubPatternFlags::Nocase);
-        }
 
         if pattern.flags.contains(PatternFlags::Fullword) {
             flags.insert(SubPatternFlags::FullwordLeft);
@@ -2608,14 +2594,13 @@ impl Compiler<'_> {
         let raw = !flags.contains(PatternFlags::WideOnly);
         let wide = flags
             .intersects(PatternFlags::WideOnly | PatternFlags::WideAndAscii);
-        let case_insensitive = flags.contains(PatternFlags::Nocase);
         let full_word = flags.contains(PatternFlags::Fullword);
 
+        // With `/i` or `nocase` the regexp parser already expands letters into
+        // case-insensitive classes (e.g., `/abc/i` -> `[aA][bB][cC]`). Any
+        // literal remaining in the HIR either has no letters or comes from a
+        // `(?-i:...)` section, so it must always be matched case-sensitively.
         let mut flags = SubPatternFlags::empty();
-
-        if case_insensitive {
-            flags.insert(SubPatternFlags::Nocase);
-        }
 
         if full_word {
             flags.insert(SubPatternFlags::FullwordLeft);
@@ -2640,21 +2625,12 @@ impl Compiler<'_> {
                 flags,
             };
 
-            if case_insensitive {
-                self.add_sub_pattern(
-                    pattern_id,
-                    sub_pattern,
-                    best_atom.case_combinations(),
-                    SubPatternAtom::from_atom,
-                );
-            } else {
-                self.add_sub_pattern(
-                    pattern_id,
-                    sub_pattern,
-                    iter::once(best_atom),
-                    SubPatternAtom::from_atom,
-                );
-            }
+            self.add_sub_pattern(
+                pattern_id,
+                sub_pattern,
+                iter::once(best_atom),
+                SubPatternAtom::from_atom,
+            );
 
             self.atoms.len()
         };
@@ -2707,14 +2683,11 @@ impl Compiler<'_> {
         let raw = !flags.contains(PatternFlags::WideOnly);
         let wide = flags
             .intersects(PatternFlags::WideOnly | PatternFlags::WideAndAscii);
-        let case_insensitive = flags.contains(PatternFlags::Nocase);
         let full_word = flags.contains(PatternFlags::Fullword);
 
+        // HIR literals must always be matched case-sensitively (see comment in
+        // `c_alternation_literal`).
         let mut common_flags = SubPatternFlags::empty();
-
-        if case_insensitive {
-            common_flags.insert(SubPatternFlags::Nocase);
-        }
 
         if matches!(leading.is_greedy(), Some(true)) {
             common_flags.insert(SubPatternFlags::GreedyRegexp);

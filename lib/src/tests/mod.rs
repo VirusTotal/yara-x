@@ -304,6 +304,17 @@ fn string_operations() {
     condition_true!(r#""foo" matches /FOO/i"#);
     condition_false!(r#""foo" matches /bar/"#);
 
+    condition_true!(r#""ABC" matches /(?-i:ABC)/i"#);
+    condition_false!(r#""abc" matches /(?-i:ABC)/i"#);
+    condition_false!(r#""abc" matches /(?-i)ABC/i"#);
+    condition_true!(r#""Ab" matches /(?-i:A)B/i"#);
+    condition_false!(r#""ab" matches /(?-i:A)B/i"#);
+    condition_true!(r#""aB" matches /a(?-i:B)/i"#);
+    condition_false!(r#""ab" matches /a(?-i:B)/i"#);
+    condition_true!(r#""FOO" matches /(?i:foo)/"#);
+    condition_true!(r#""FOO123" matches /foo123/i"#);
+    condition_false!(r#""CAFÉ" matches /café/i"#);
+
     condition_true!(r#""xxfooxx" matches /foo/"#);
     condition_false!(r#""xxfooxx" matches /^foo/"#);
     condition_false!(r#""xxfooxx" matches /\Afoo/i"#);
