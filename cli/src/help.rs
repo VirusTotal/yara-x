@@ -46,6 +46,16 @@ Examples:
 --define some_bool=true
 --define some_str=\"foobar\""#;
 
+pub const DOC_LONG_HELP: &str = r#"Print Markdown documentation for a YARA module
+
+Inspects the given module's fields, nested types, constants, enums, and
+exported functions and prints a Markdown reference document to stdout.
+
+Examples:
+
+yr doc pe
+yr doc hash > hash.md"#;
+
 pub const DUMP_LONG_HELP: &str = r#"Show the data produced by YARA modules for a file
 
 YARA modules analyze files and extract information from them. This command shows all

@@ -3,6 +3,7 @@ mod compile;
 mod completion;
 mod debug;
 mod deps;
+mod doc;
 mod dump;
 mod fix;
 mod fmt;
@@ -14,6 +15,7 @@ pub use completion::*;
 #[cfg(feature = "debug-cmd")]
 pub use debug::*;
 pub use deps::*;
+pub use doc::*;
 pub use dump::*;
 pub use fix::*;
 pub use fmt::*;
@@ -73,6 +75,7 @@ pub fn cli() -> Command {
             #[cfg(feature = "debug-cmd")]
             commands::debug(),
             commands::dump(),
+            commands::doc(),
             commands::fmt(),
             commands::fix(),
             commands::completion(),

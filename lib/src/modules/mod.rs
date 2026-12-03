@@ -516,10 +516,11 @@ pub mod mods {
     #[doc(hidden)]
     pub mod reflect {
         use std::borrow::Cow;
+        use std::fmt;
         use std::rc::Rc;
 
         use crate::types;
-        use crate::types::{Map, TypeValue};
+        use crate::types::{Map, TypeValue, Value};
 
         /// Describes a structure or module.
         #[derive(Clone, Debug, PartialEq)]
@@ -532,14 +533,18 @@ pub mod mods {
                 Self { inner }
             }
 
+            /// Returns the fully-qualified type name of this structure, if it
+            /// has one.
+            pub fn type_name(&self) -> Option<&str> {
+                self.inner.protobuf_type_name()
+            }
+
             /// Returns true if this structure represents an enum.
             pub fn is_enum(&self) -> bool {
                 self.inner.is_enum()
             }
 
             /// Returns an iterator over the fields defined in the structure.
-            ///
-            /// The fields are sorted by name.
             pub fn fields(&self) -> impl Iterator<Item = Field<'_>> + '_ {
                 self.inner
                     .fields()
@@ -562,10 +567,15 @@ pub mod mods {
                     Vec::with_capacity(func.signatures().len());
 
                 for signature in func.signatures() {
+                    // For methods, the first argument in `signature.args` is
+                    // the implicit receiver object handle, which callers do
+                    // not pass explicitly.
+                    let skip = usize::from(signature.method_of().is_some());
                     signatures.push(FuncSignature {
                         args: signature
                             .args
                             .iter()
+                            .skip(skip)
                             .map(|(name, ty)| (name.clone(), Type::from(ty)))
                             .collect(),
                         ret: Type::from(&signature.result),
@@ -639,10 +649,100 @@ pub mod mods {
                 self.struct_field.type_value().is_const()
             }
 
+            /// Returns the compile-time value of the field, if it is a
+            /// constant.
+            pub fn const_value(&self) -> Option<ConstValue> {
+                match self.struct_field.type_value() {
+                    TypeValue::Bool { value: Value::Const(v) } => {
+                        Some(ConstValue::Bool(*v))
+                    }
+                    TypeValue::Float { value: Value::Const(v) } => {
+                        Some(ConstValue::Float(*v))
+                    }
+                    TypeValue::Int8(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Int16(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Int32(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Int64(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint8(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint16(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint32(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint64(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::String { value: Value::Const(v), .. } => {
+                        Some(ConstValue::String(
+                            String::from_utf8_lossy(v.as_slice()).into_owned(),
+                        ))
+                    }
+                    _ => None,
+                }
+            }
+
             /// Returns the documentation for the current field.
             pub fn doc(&self) -> Option<&str> {
                 self.meta.doc
             }
+
+            /// Returns the deprecation notice for the current field, if it is
+            /// deprecated.
+            pub fn deprecation_notice(&self) -> Option<DeprecationNotice<'_>> {
+                self.meta.deprecation_notice.as_ref().map(|notice| {
+                    DeprecationNotice {
+                        text: notice.text.as_str(),
+                        help: notice.help.as_deref(),
+                        replacement: notice.replacement.as_deref(),
+                    }
+                })
+            }
+        }
+
+        /// The compile-time value of a constant field.
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum ConstValue {
+            /// An integer constant.
+            Integer(i128),
+            /// A floating-point constant.
+            Float(f64),
+            /// A boolean constant.
+            Bool(bool),
+            /// A string constant.
+            String(String),
+        }
+
+        impl fmt::Display for ConstValue {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    ConstValue::Integer(v) => write!(f, "{v}"),
+                    ConstValue::Float(v) => write!(f, "{v}"),
+                    ConstValue::Bool(v) => write!(f, "{v}"),
+                    ConstValue::String(v) => write!(f, "{v:?}"),
+                }
+            }
+        }
+
+        /// Deprecation notice attached to a module field.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct DeprecationNotice<'a> {
+            /// Primary deprecation message.
+            pub text: &'a str,
+            /// Optional help text explaining how to migrate.
+            pub help: Option<&'a str>,
+            /// Optional replacement field or expression.
+            pub replacement: Option<&'a str>,
         }
 
         /// The type of field, function argument or return value.
