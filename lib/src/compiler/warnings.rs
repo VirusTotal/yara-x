@@ -25,6 +25,7 @@ pub enum Warning {
     DuplicateImport(Box<DuplicateImport>),
     DuplicatePatternValue(Box<DuplicatePatternValue>),
     GlobalRuleMisuse(Box<GlobalRuleMisuse>),
+    GreedyDotStar(Box<GreedyDotStar>),
     IgnoredModule(Box<IgnoredModule>),
     IgnoredRule(Box<IgnoredRule>),
     InvalidMetadata(Box<InvalidMetadata>),
@@ -961,4 +962,45 @@ pub struct SignConversion {
     converted_value: String,
     value_loc: CodeLoc,
     note: Option<String>,
+}
+
+/// A greedy `.*` can extend a match to the end of the scanned data.
+///
+/// A greedy `.*` matches as much as possible, so the match ends at the last
+/// occurrence of whatever follows it, not the nearest one. Normally this is
+/// bounded, because `.` does not match newlines and the match cannot leave
+/// the line. With the `s` modifier it is not: a single match can cover the
+/// whole data.
+///
+/// This matters when the rule looks at the match and not only at whether it
+/// exists, for instance through `!a` (match length), `@a` (match offset) or
+/// the bytes reported by the scanner. The non-greedy `.*?` stops at the
+/// nearest occurrence instead, which is often what was intended, but it is a
+/// different expression and not an optimization: both forms cost the same to
+/// scan.
+///
+/// ## Example
+///
+/// ```text
+/// warning[greedy_dot_star]: greedy `.*` in pattern `$a`
+///  --> test.yar:3:14
+///   |
+/// 3 |     $a = /abc.*def/s
+///   |              -- with the `s` modifier this can reach the end of the data
+///   |
+/// ```
+#[derive(ErrorStruct, Debug, PartialEq, Eq)]
+#[associated_enum(Warning)]
+#[warning(
+    code = "greedy_dot_star",
+    title = "greedy `.*` in pattern `{pattern_ident}`"
+)]
+#[label(
+    "with the `s` modifier this can reach the end of the data",
+    dot_star_loc
+)]
+pub struct GreedyDotStar {
+    report: Report,
+    pattern_ident: String,
+    dot_star_loc: CodeLoc,
 }

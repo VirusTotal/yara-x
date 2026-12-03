@@ -134,6 +134,33 @@ warning[global_rule_misuse]: global rule used in condition
   = note: referencing a global rule in a condition is redundant, and may result in an unsatisfiable condition
 ```
 
+## greedy_dot_star {#greedy_dot_star}
+
+A regular expression uses a greedy `.*` together with the `s` modifier, so a
+single match can extend to the end of the scanned data.
+
+A greedy `.*` matches as much as possible, which means the match ends at the
+last occurrence of whatever follows it, not the nearest one. Normally that is
+bounded, because `.` does not match newlines and the match cannot leave the
+line. The `s` modifier removes that bound.
+
+```text
+warning[greedy_dot_star]: greedy `.*` in pattern `$a`
+ --> line:3:14
+  |
+3 |     $a = /foo.*bar/s
+  |              -- with the `s` modifier this can reach the end of the data
+  |
+```
+
+This only matters when the rule looks at the match itself, rather than at
+whether it exists. `!a` returns the length of the match, `@a` its offset, and
+the scanner reports the matching bytes, so all three see the long match.
+
+The non-greedy `.*?` stops at the nearest occurrence, which is often what was
+intended. Note that it is a different expression and not an optimization: both
+forms cost the same to scan.
+
 ## ignored_rule {#ignored_rule}
 
 A rule will be ignored because it depends on another rule that uses an
