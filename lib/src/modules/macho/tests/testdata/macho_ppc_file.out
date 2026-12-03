@@ -4,7 +4,7 @@ cpusubtype: 0x0
 filetype: 2
 ncmds: 10
 sizeofcmds: 1484
-flags: 0x85
+flags: 0x85  # MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL
 number_of_segments: 4
 dynamic_linker: "/usr/lib/dyld"
 entry_point: 3768

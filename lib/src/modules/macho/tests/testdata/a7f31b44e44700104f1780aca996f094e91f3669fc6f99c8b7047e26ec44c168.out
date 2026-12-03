@@ -4,7 +4,7 @@ cpusubtype: 0x3
 filetype: 6
 ncmds: 15
 sizeofcmds: 712
-flags: 0x2100085
+flags: 0x2100085  # MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS | MH_APP_EXTENSION_SAFE
 reserved: 0
 number_of_segments: 2
 source_version: "951.1.0.0.0"

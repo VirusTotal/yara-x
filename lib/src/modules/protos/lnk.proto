@@ -91,7 +91,7 @@ message Lnk {
   optional uint32 file_size = 6;
 
   // Attributes of the link target file.
-  optional uint32 file_attributes = 7;
+  optional uint32 file_attributes = 7 [(yara.field_options).fmt = "flags:FileAttributes"];
 
   // Location where the icon associated to the link is found. This is usually
   // an EXE or DLL file that contains the icon among its resources. The
