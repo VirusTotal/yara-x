@@ -2523,10 +2523,6 @@ impl Compiler<'_> {
         // of literals. Most patterns fall in this category.
         let mut flags = SubPatternFlags::empty();
 
-        if pattern.flags.contains(PatternFlags::Nocase) {
-            flags.insert(SubPatternFlags::Nocase);
-        }
-
         if pattern.flags.contains(PatternFlags::Fullword) {
             flags.insert(SubPatternFlags::FullwordLeft);
             flags.insert(SubPatternFlags::FullwordRight);
@@ -2598,14 +2594,13 @@ impl Compiler<'_> {
         let raw = !flags.contains(PatternFlags::WideOnly);
         let wide = flags
             .intersects(PatternFlags::WideOnly | PatternFlags::WideAndAscii);
-        let case_insensitive = flags.contains(PatternFlags::Nocase);
         let full_word = flags.contains(PatternFlags::Fullword);
 
+        // With `/i` or `nocase` the regexp parser already expands letters into
+        // case-insensitive classes (e.g., `/abc/i` -> `[aA][bB][cC]`). Any
+        // literal remaining in the HIR either has no letters or comes from a
+        // `(?-i:...)` section, so it must always be matched case-sensitively.
         let mut flags = SubPatternFlags::empty();
-
-        if case_insensitive {
-            flags.insert(SubPatternFlags::Nocase);
-        }
 
         if full_word {
             flags.insert(SubPatternFlags::FullwordLeft);
@@ -2630,21 +2625,12 @@ impl Compiler<'_> {
                 flags,
             };
 
-            if case_insensitive {
-                self.add_sub_pattern(
-                    pattern_id,
-                    sub_pattern,
-                    best_atom.case_combinations(),
-                    SubPatternAtom::from_atom,
-                );
-            } else {
-                self.add_sub_pattern(
-                    pattern_id,
-                    sub_pattern,
-                    iter::once(best_atom),
-                    SubPatternAtom::from_atom,
-                );
-            }
+            self.add_sub_pattern(
+                pattern_id,
+                sub_pattern,
+                iter::once(best_atom),
+                SubPatternAtom::from_atom,
+            );
 
             self.atoms.len()
         };
@@ -2697,14 +2683,11 @@ impl Compiler<'_> {
         let raw = !flags.contains(PatternFlags::WideOnly);
         let wide = flags
             .intersects(PatternFlags::WideOnly | PatternFlags::WideAndAscii);
-        let case_insensitive = flags.contains(PatternFlags::Nocase);
         let full_word = flags.contains(PatternFlags::Fullword);
 
+        // HIR literals must always be matched case-sensitively (see comment in
+        // `c_alternation_literal`).
         let mut common_flags = SubPatternFlags::empty();
-
-        if case_insensitive {
-            common_flags.insert(SubPatternFlags::Nocase);
-        }
 
         if matches!(leading.is_greedy(), Some(true)) {
             common_flags.insert(SubPatternFlags::GreedyRegexp);
