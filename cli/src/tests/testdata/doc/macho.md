@@ -293,7 +293,7 @@ as defined by http://github.com/threatstream/symhash
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `device` | `integer` | Target device type (e.g., MACOSX, IPHONEOS). |
+| `device` | [`DeviceType`](#devicetype) | Target device type (e.g., MACOSX, IPHONEOS). |
 | `sdk` | `string` | Version string of the SDK used to build the binary. |
 | `version` | `string` | Minimum OS version string required to run the binary. |
 
@@ -471,8 +471,6 @@ Bitmask constants exposed under `macho` (e.g., `macho.SG_HIGHVM`).
 | `FAT_CIGAM_64` | `integer` | `3216703178` |
 | `FAT_MAGIC` | `integer` | `3405691582` |
 | `FAT_MAGIC_64` | `integer` | `3405691583` |
-| `IPHONEOS` | `integer` | `37` |
-| `MACOSX` | `integer` | `36` |
 | `MH_BUNDLE` | `integer` | `8` |
 | `MH_CIGAM` | `integer` | `3472551422` |
 | `MH_CIGAM_64` | `integer` | `3489328638` |
@@ -522,5 +520,16 @@ Bitmask constants exposed under `macho` (e.g., `macho.SG_HIGHVM`).
 | `S_THREAD_LOCAL_VARIABLE_POINTERS` | `integer` | `20` |
 | `S_THREAD_LOCAL_ZEROFILL` | `integer` | `18` |
 | `S_ZEROFILL` | `integer` | `1` |
-| `TVOS` | `integer` | `47` |
-| `WATCHOS` | `integer` | `48` |
+
+## Enums
+
+### DeviceType
+
+Constants exposed under `macho` (e.g., `macho.MACOSX`).
+
+| Name | Value |
+| --- | --- |
+| `MACOSX` | `36` |
+| `IPHONEOS` | `37` |
+| `TVOS` | `47` |
+| `WATCHOS` | `48` |

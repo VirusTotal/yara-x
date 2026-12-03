@@ -14,26 +14,30 @@
 | Field | Type | Description |
 | --- | --- | --- |
 | `compressed_size` | `integer` |  |
-| `compression` | `integer` |  |
+| `compression` | [`Compression`](#compression) |  |
 | `file_path` | `string` |  |
 | `uncompressed_size` | `integer` |  |
 
-## Constants
+## Enums
 
-| Name | Type | Value |
-| --- | --- | --- |
-| `BZIP2` | `integer` | `12` |
-| `DEFLATE64` | `integer` | `9` |
-| `DEFLATED` | `integer` | `8` |
-| `IMPLODED` | `integer` | `6` |
-| `LZMA` | `integer` | `14` |
-| `PKWARE_IMPLODING` | `integer` | `10` |
-| `REDUCED_1` | `integer` | `2` |
-| `REDUCED_2` | `integer` | `3` |
-| `REDUCED_3` | `integer` | `4` |
-| `REDUCED_4` | `integer` | `5` |
-| `SHRUNK` | `integer` | `1` |
-| `STORED` | `integer` | `0` |
-| `UNKNOWN` | `integer` | `255` |
-| `XZ` | `integer` | `95` |
-| `ZSTD` | `integer` | `93` |
+### Compression
+
+Constants exposed under `zip` (e.g., `zip.STORED`).
+
+| Name | Value |
+| --- | --- |
+| `STORED` | `0` |
+| `SHRUNK` | `1` |
+| `REDUCED_1` | `2` |
+| `REDUCED_2` | `3` |
+| `REDUCED_3` | `4` |
+| `REDUCED_4` | `5` |
+| `IMPLODED` | `6` |
+| `DEFLATED` | `8` |
+| `DEFLATE64` | `9` |
+| `PKWARE_IMPLODING` | `10` |
+| `BZIP2` | `12` |
+| `LZMA` | `14` |
+| `ZSTD` | `93` |
+| `XZ` | `95` |
+| `UNKNOWN` | `255` |

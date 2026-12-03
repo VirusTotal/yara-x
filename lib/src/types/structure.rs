@@ -214,21 +214,24 @@ impl From<MessageField<protos::DeprecationNotice>> for DeprecationNotice {
     }
 }
 
-/// Describes the set of bitmask flag constants accepted by an integer field.
+/// Describes an enumeration of named integer constants referenced by a field
+/// (either directly as an enum-typed field or as bitmask flags via
+/// `[(yara.field_options).fmt = "flags:<EnumName>"]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FieldFlags {
-    /// Fully-qualified name uniquely identifying this flag set (for example,
-    /// `pe.Characteristics`).
+pub(crate) struct EnumInfo {
+    /// Fully-qualified name uniquely identifying this enum (for example,
+    /// `pe.Characteristics` or `lnk.DriveType`).
     pub full_name: String,
-    /// Short name of this flag set (for example, `Characteristics`).
+    /// Short name of this enum (for example, `Characteristics` or
+    /// `DriveType`).
     pub name: String,
-    /// True if the flag constants are exported inline in their enclosing
+    /// True if the enum constants are exported inline in their enclosing
     /// scope rather than under a named enum structure.
     pub is_inline: bool,
     /// Dot-separated path under the module root where the constants live, or
     /// empty when exported directly on the module root.
     pub path: String,
-    /// `(name, value)` pairs for each flag constant in the set.
+    /// `(name, value)` pairs for each item in the enum.
     pub values: Vec<(String, i64)>,
 }
 
@@ -248,7 +251,11 @@ pub(crate) struct StructFieldMeta {
     /// Bitmask flag constants accepted by this field, if annotated with
     /// `[(yara.field_options).fmt = "flags:<EnumName>"]`.
     #[serde(skip)]
-    pub flags: Option<FieldFlags>,
+    pub flags: Option<EnumInfo>,
+    /// Enum definition for enum-typed fields (including repeated fields and
+    /// map values whose element type is an enum).
+    #[serde(skip)]
+    pub enum_type: Option<EnumInfo>,
     /// Description of the field extracted from the .proto file.
     #[serde(skip)]
     pub doc: Option<&'static str>,
@@ -372,8 +379,15 @@ impl ProtoStructSchema {
             let deprecation_notice =
                 Struct::deprecation_notice(&field_schema.descriptor);
             let flags = Struct::field_flags(&field_schema.descriptor);
+            let enum_type = Struct::field_enum(&field_schema.descriptor);
             let doc = Struct::field_doc(msg_descriptor.full_name(), number);
-            let meta = StructFieldMeta { acl, deprecation_notice, flags, doc };
+            let meta = StructFieldMeta {
+                acl,
+                deprecation_notice,
+                flags,
+                enum_type,
+                doc,
+            };
             if field_meta.insert(name, meta).is_some() {
                 panic!(
                     "duplicate field name in message `{}`",
@@ -1134,9 +1148,33 @@ impl Struct {
             .find(|e| e.name() == name || e.full_name() == name)
     }
 
+    fn enum_info(enum_descriptor: &EnumDescriptor) -> EnumInfo {
+        let values = enum_descriptor
+            .values()
+            .map(|item| {
+                let value = Self::enum_value_i64(&item).unwrap_or_else(|| {
+                    panic!(
+                        "enum item `{}.{}` must have an integer value",
+                        enum_descriptor.full_name(),
+                        item.name()
+                    )
+                });
+                (item.name().to_owned(), value)
+            })
+            .collect();
+
+        EnumInfo {
+            full_name: enum_descriptor.full_name().to_owned(),
+            name: Self::enum_name(enum_descriptor),
+            is_inline: Self::enum_is_inline(enum_descriptor),
+            path: Self::enum_path(enum_descriptor),
+            values,
+        }
+    }
+
     /// Given a [`FieldDescriptor`], returns the bitmask flag definitions
     /// declared via `[(yara.field_options).fmt = "flags:<EnumName>"]`, if any.
-    fn field_flags(field_descriptor: &FieldDescriptor) -> Option<FieldFlags> {
+    fn field_flags(field_descriptor: &FieldDescriptor) -> Option<EnumInfo> {
         let fmt = field_options
             .get(&field_descriptor.proto().options)
             .and_then(|options| options.fmt)?;
@@ -1153,27 +1191,20 @@ impl Struct {
                 )
             });
 
-        let values = enum_descriptor
-            .values()
-            .map(|item| {
-                let value = Self::enum_value_i64(&item).unwrap_or_else(|| {
-                    panic!(
-                        "flag `{}.{}` must have an integer value",
-                        enum_descriptor.full_name(),
-                        item.name()
-                    )
-                });
-                (item.name().to_owned(), value)
-            })
-            .collect();
+        Some(Self::enum_info(&enum_descriptor))
+    }
 
-        Some(FieldFlags {
-            full_name: enum_descriptor.full_name().to_owned(),
-            name: Self::enum_name(&enum_descriptor),
-            is_inline: Self::enum_is_inline(&enum_descriptor),
-            path: Self::enum_path(&enum_descriptor),
-            values,
-        })
+    /// Given a [`FieldDescriptor`], returns the enum definition if the field's
+    /// type (or element/value type for repeated fields and maps) is an enum.
+    fn field_enum(field_descriptor: &FieldDescriptor) -> Option<EnumInfo> {
+        let enum_descriptor = match field_descriptor.runtime_field_type() {
+            RuntimeFieldType::Singular(RuntimeType::Enum(e))
+            | RuntimeFieldType::Repeated(RuntimeType::Enum(e))
+            | RuntimeFieldType::Map(_, RuntimeType::Enum(e)) => e,
+            _ => return None,
+        };
+
+        Some(Self::enum_info(&enum_descriptor))
     }
 
     fn field_doc(msg_name: &str, field_number: u64) -> Option<&'static str> {

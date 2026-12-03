@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use anyhow::bail;
 use clap::{ArgMatches, Command, arg};
 use yara_x::mods::reflect::{
-    ConstValue, DeprecationNotice, Field, Func, Struct, Type,
+    ConstValue, DeprecationNotice, Enum, Field, Func, Struct, Type,
 };
 use yara_x::mods::{module_definition, module_names};
 
@@ -35,12 +35,35 @@ enum TypeKey {
 }
 
 #[derive(Clone)]
-struct OwnedFlags {
+struct OwnedEnum {
     type_name: String,
     name: String,
     is_inline: bool,
     scope: Option<String>,
     values: Vec<(String, i64)>,
+}
+
+impl From<Enum<'_>> for OwnedEnum {
+    fn from(e: Enum<'_>) -> Self {
+        Self {
+            type_name: e.type_name().to_string(),
+            name: e.name().to_string(),
+            is_inline: e.is_inline(),
+            scope: e.scope().map(str::to_string),
+            values: e.values().map(|(n, v)| (n.to_string(), v)).collect(),
+        }
+    }
+}
+
+impl OwnedEnum {
+    fn base_display_name(&self) -> &str {
+        if !self.is_inline
+            && let Some(scope) = self.scope.as_deref()
+        {
+            return scope;
+        }
+        self.name.as_str()
+    }
 }
 
 struct FlagSetInfo {
@@ -51,8 +74,19 @@ struct FlagSetInfo {
     values: Vec<(String, i64)>,
 }
 
+type EnumItem = (String, Option<ConstValue>, String);
+
+struct EnumSectionInfo {
+    type_name: Option<String>,
+    display_name: String,
+    anchor: String,
+    scope: Option<String>,
+    items: Vec<EnumItem>,
+}
+
 struct TypeInfo {
     key: TypeKey,
+    path: String,
     display_name: String,
     anchor: String,
     part: PartitionedStruct,
@@ -62,7 +96,8 @@ struct FieldRow {
     name: String,
     ty: Type,
     path: String,
-    flags: Option<OwnedFlags>,
+    flags: Option<OwnedEnum>,
+    enum_type: Option<OwnedEnum>,
     description: String,
 }
 
@@ -103,55 +138,69 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
     let mut queue: VecDeque<(TypeKey, String, Struct)> = VecDeque::new();
     let mut collected: Vec<(TypeKey, String, PartitionedStruct)> = Vec::new();
     let mut seen_flags: HashSet<String> = HashSet::new();
-    let mut collected_flags: Vec<OwnedFlags> = Vec::new();
+    let mut collected_flags: Vec<OwnedEnum> = Vec::new();
+    let mut seen_enums: HashSet<String> = HashSet::new();
+    let mut collected_enums: Vec<OwnedEnum> = Vec::new();
 
     enqueue_partition(&root_partition, &mut seen, &mut queue);
-    collect_partition_flags(
+    collect_partition_enums(
         &root_partition,
         &mut seen_flags,
         &mut collected_flags,
+        &mut seen_enums,
+        &mut collected_enums,
     );
 
     while let Some((key, path, def)) = queue.pop_front() {
         let part = partition_struct(&def, &path);
         enqueue_partition(&part, &mut seen, &mut queue);
-        collect_partition_flags(&part, &mut seen_flags, &mut collected_flags);
+        collect_partition_enums(
+            &part,
+            &mut seen_flags,
+            &mut collected_flags,
+            &mut seen_enums,
+            &mut collected_enums,
+        );
         collected.push((key, path, part));
     }
 
-    // Track flag constants and non-inline flag enums emitted under `## Flags`
-    // so they are not duplicated in `## Constants` or `## Enums`.
-    let mut inline_root_flags: HashSet<String> = HashSet::new();
-    let mut inline_scoped_flags: HashSet<(String, String)> = HashSet::new();
-    let mut non_inline_flag_scopes: HashSet<String> = HashSet::new();
-    for flag_set in &collected_flags {
-        if flag_set.is_inline {
-            match flag_set.scope.as_deref() {
+    // If an enum is also referenced as bitmask flags, emit it once under
+    // `## Flags` and point links there.
+    collected_enums.retain(|e| !seen_flags.contains(&e.type_name));
+
+    // Track inline constants and non-inline enums emitted under `## Flags` or
+    // `## Enums` so they are not duplicated.
+    let mut inline_root_consts: HashSet<String> = HashSet::new();
+    let mut inline_scoped_consts: HashSet<(String, String)> = HashSet::new();
+    let mut non_inline_scopes: HashSet<String> = HashSet::new();
+    for entry in collected_flags.iter().chain(&collected_enums) {
+        if entry.is_inline {
+            match entry.scope.as_deref() {
                 None => {
-                    for (name, _) in &flag_set.values {
-                        inline_root_flags.insert(name.clone());
+                    for (name, _) in &entry.values {
+                        inline_root_consts.insert(name.clone());
                     }
                 }
                 Some(scope) => {
-                    for (name, _) in &flag_set.values {
-                        inline_scoped_flags
+                    for (name, _) in &entry.values {
+                        inline_scoped_consts
                             .insert((scope.to_string(), name.clone()));
                     }
                 }
             }
-        } else if let Some(scope) = &flag_set.scope {
-            non_inline_flag_scopes.insert(scope.clone());
+        } else if let Some(scope) = &entry.scope {
+            non_inline_scopes.insert(scope.clone());
         }
     }
 
-    root_partition.constants.retain(|c| !inline_root_flags.contains(&c.name));
-    root_partition.enums.retain(|e| !non_inline_flag_scopes.contains(&e.name));
+    root_partition.constants.retain(|c| !inline_root_consts.contains(&c.name));
+    root_partition.enums.retain(|e| !non_inline_scopes.contains(&e.name));
     for (_, path, part) in &mut collected {
         part.constants.retain(|c| {
-            !inline_scoped_flags.contains(&(path.clone(), c.name.clone()))
+            !inline_scoped_consts.contains(&(path.clone(), c.name.clone()))
         });
         part.enums.retain(|e| {
-            !non_inline_flag_scopes.contains(&join_path(path, &e.name))
+            !non_inline_scopes.contains(&join_path(path, &e.name))
         });
     }
 
@@ -174,7 +223,7 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
 
     let mut types: Vec<TypeInfo> = collected
         .into_iter()
-        .map(|(key, _, part)| {
+        .map(|(key, path, part)| {
             let candidate = disambiguate_name(
                 &short_type_name(&key),
                 full_type_name(&key),
@@ -186,7 +235,7 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
             } else {
                 candidate
             };
-            TypeInfo { key, display_name, anchor: String::new(), part }
+            TypeInfo { key, path, display_name, anchor: String::new(), part }
         })
         .collect();
 
@@ -200,13 +249,15 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
     // Assign short, unambiguous display names to collected flag sets.
     let mut flag_short_counts: HashMap<String, usize> = HashMap::new();
     for f in &collected_flags {
-        *flag_short_counts.entry(f.name.clone()).or_default() += 1;
+        *flag_short_counts
+            .entry(f.base_display_name().to_string())
+            .or_default() += 1;
     }
 
     let mut flag_stripped_counts: HashMap<String, usize> = HashMap::new();
     for f in &collected_flags {
         let candidate = disambiguate_name(
-            &f.name,
+            f.base_display_name(),
             &f.type_name,
             module_name,
             &flag_short_counts,
@@ -218,7 +269,7 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
         .into_iter()
         .map(|mut f| {
             let candidate = disambiguate_name(
-                &f.name,
+                f.base_display_name(),
                 &f.type_name,
                 module_name,
                 &flag_short_counts,
@@ -241,9 +292,100 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
 
     flags.sort_by(|a, b| a.display_name.cmp(&b.display_name));
 
+    // Combine field-referenced enums (both inline and non-inline) with any
+    // remaining unreferenced non-inline enums exposed at the module root.
+    struct RawEnum {
+        base_name: String,
+        full_name: String,
+        type_name: Option<String>,
+        scope: Option<String>,
+        items: Vec<EnumItem>,
+    }
+
+    let mut raw_enums: Vec<RawEnum> = collected_enums
+        .into_iter()
+        .map(|e| {
+            let base_name = e.base_display_name().to_string();
+            let full_name = e.type_name.clone();
+            let mut items: Vec<EnumItem> = e
+                .values
+                .into_iter()
+                .map(|(n, v)| {
+                    (
+                        n,
+                        Some(ConstValue::Integer(i128::from(v))),
+                        String::new(),
+                    )
+                })
+                .collect();
+            sort_enum_items(&mut items);
+            RawEnum {
+                base_name,
+                full_name,
+                type_name: Some(e.type_name),
+                scope: e.scope,
+                items,
+            }
+        })
+        .collect();
+
+    for entry in root_partition.enums {
+        let mut items = struct_enum_items(&entry.def);
+        sort_enum_items(&mut items);
+        raw_enums.push(RawEnum {
+            base_name: entry.name.clone(),
+            full_name: entry.name.clone(),
+            type_name: None,
+            scope: Some(entry.name),
+            items,
+        });
+    }
+
+    let mut enum_short_counts: HashMap<String, usize> = HashMap::new();
+    for entry in &raw_enums {
+        *enum_short_counts.entry(entry.base_name.clone()).or_default() += 1;
+    }
+
+    let mut enum_stripped_counts: HashMap<String, usize> = HashMap::new();
+    for entry in &raw_enums {
+        let candidate = disambiguate_name(
+            &entry.base_name,
+            &entry.full_name,
+            module_name,
+            &enum_short_counts,
+        );
+        *enum_stripped_counts.entry(candidate).or_default() += 1;
+    }
+
+    let mut enum_sections: Vec<EnumSectionInfo> = raw_enums
+        .into_iter()
+        .map(|entry| {
+            let candidate = disambiguate_name(
+                &entry.base_name,
+                &entry.full_name,
+                module_name,
+                &enum_short_counts,
+            );
+            let display_name = if enum_stripped_counts[&candidate] > 1 {
+                entry.full_name
+            } else {
+                candidate
+            };
+            EnumSectionInfo {
+                type_name: entry.type_name,
+                display_name,
+                anchor: String::new(),
+                scope: entry.scope,
+                items: entry.items,
+            }
+        })
+        .collect();
+
+    enum_sections.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+
     // Reserve GitHub-Flavored Markdown heading slugs in exact output order so
-    // anchor links stay valid even if a type or flag name matches a section
-    // title.
+    // anchor links stay valid even if a type, flag, or enum name matches a
+    // section title.
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
     alloc_slug(module_name, &mut slug_counts);
     if !root_partition.fields.is_empty() {
@@ -307,6 +449,24 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
         }
     }
 
+    if !root_partition.constants.is_empty() {
+        alloc_slug("Constants", &mut slug_counts);
+    }
+
+    let mut enum_lookup: HashMap<String, (String, String)> = HashMap::new();
+    if !enum_sections.is_empty() {
+        alloc_slug("Enums", &mut slug_counts);
+        for info in &mut enum_sections {
+            info.anchor = alloc_slug(&info.display_name, &mut slug_counts);
+            if let Some(ref type_name) = info.type_name {
+                enum_lookup.insert(
+                    type_name.clone(),
+                    (info.display_name.clone(), info.anchor.clone()),
+                );
+            }
+        }
+    }
+
     let mut out = String::new();
     writeln!(out, "# {module_name}").unwrap();
 
@@ -317,6 +477,7 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
             &root_partition.fields,
             &type_lookup,
             &flag_lookup,
+            &enum_lookup,
         );
     }
 
@@ -342,6 +503,7 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
                     &info.part.fields,
                     &type_lookup,
                     &flag_lookup,
+                    &enum_lookup,
                 );
             }
 
@@ -366,7 +528,10 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
 
             for enum_entry in &info.part.enums {
                 writeln!(out, "\n#### {}\n", enum_entry.name).unwrap();
-                write_enum_table(&mut out, &enum_entry.def);
+                let mut items = struct_enum_items(&enum_entry.def);
+                sort_enum_items(&mut items);
+                let scope = join_path(&info.path, &enum_entry.name);
+                write_enum_items(&mut out, module_name, Some(&scope), &items);
             }
         }
     }
@@ -388,11 +553,16 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
         );
     }
 
-    if !root_partition.enums.is_empty() {
+    if !enum_sections.is_empty() {
         writeln!(out, "\n## Enums").unwrap();
-        for enum_entry in &root_partition.enums {
-            writeln!(out, "\n### {}\n", enum_entry.name).unwrap();
-            write_enum_table(&mut out, &enum_entry.def);
+        for info in &enum_sections {
+            writeln!(out, "\n### {}\n", info.display_name).unwrap();
+            write_enum_items(
+                &mut out,
+                module_name,
+                info.scope.as_deref(),
+                &info.items,
+            );
         }
     }
 
@@ -441,21 +611,18 @@ fn partition_struct(s: &Struct, prefix: &str) -> PartitionedStruct {
                 });
             }
             _ => {
-                let flags = field.flags().map(|f| OwnedFlags {
-                    type_name: f.type_name().to_string(),
-                    name: f.name().to_string(),
-                    is_inline: f.is_inline(),
-                    scope: f.scope().map(str::to_string),
-                    values: f
-                        .values()
-                        .map(|(n, v)| (n.to_string(), v))
-                        .collect(),
-                });
+                let flags = field.flags().map(OwnedEnum::from);
+                let enum_type = if flags.is_none() {
+                    field.enum_type().map(OwnedEnum::from)
+                } else {
+                    None
+                };
                 fields.push(FieldRow {
                     name: name.to_string(),
                     ty,
                     path,
                     flags,
+                    enum_type,
                     description: format_table_doc(&field),
                 });
             }
@@ -537,16 +704,23 @@ fn collect_namespace_enums(
     }
 }
 
-fn collect_partition_flags(
+fn collect_partition_enums(
     part: &PartitionedStruct,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<OwnedFlags>,
+    seen_flags: &mut HashSet<String>,
+    out_flags: &mut Vec<OwnedEnum>,
+    seen_enums: &mut HashSet<String>,
+    out_enums: &mut Vec<OwnedEnum>,
 ) {
     for row in &part.fields {
         if let Some(ref flags) = row.flags
-            && seen.insert(flags.type_name.clone())
+            && seen_flags.insert(flags.type_name.clone())
         {
-            out.push(flags.clone());
+            out_flags.push(flags.clone());
+        }
+        if let Some(ref enum_type) = row.enum_type
+            && seen_enums.insert(enum_type.type_name.clone())
+        {
+            out_enums.push(enum_type.clone());
         }
     }
 }
@@ -659,17 +833,58 @@ fn write_fields_table(
     fields: &[FieldRow],
     type_lookup: &HashMap<TypeKey, (String, String)>,
     flag_lookup: &HashMap<String, (String, String)>,
+    enum_lookup: &HashMap<String, (String, String)>,
 ) {
     writeln!(out, "| Field | Type | Description |").unwrap();
     writeln!(out, "| --- | --- | --- |").unwrap();
     for row in fields {
-        let mut ty = format_type_markdown(&row.ty, &row.path, type_lookup);
-        if let Some(ref flags) = row.flags {
-            let (name, anchor) = &flag_lookup[&flags.type_name];
-            write!(ty, " (flags: [`{name}`](#{anchor}))").unwrap();
-        }
+        let ty = if let Some(ref enum_type) = row.enum_type {
+            let (name, anchor) = enum_lookup
+                .get(&enum_type.type_name)
+                .unwrap_or_else(|| &flag_lookup[&enum_type.type_name]);
+            let link = format!("[`{name}`](#{anchor})");
+            format_enum_type_markdown(&row.ty, &link, &row.path, type_lookup)
+        } else {
+            let mut ty = format_type_markdown(&row.ty, &row.path, type_lookup);
+            if let Some(ref flags) = row.flags {
+                let (name, anchor) = &flag_lookup[&flags.type_name];
+                write!(ty, " (flags: [`{name}`](#{anchor}))").unwrap();
+            }
+            ty
+        };
         writeln!(out, "| `{}` | {ty} | {} |", row.name, row.description)
             .unwrap();
+    }
+}
+
+fn format_enum_type_markdown(
+    ty: &Type,
+    enum_link: &str,
+    fallback_path: &str,
+    type_lookup: &HashMap<TypeKey, (String, String)>,
+) -> String {
+    match ty {
+        Type::Integer => enum_link.to_string(),
+        Type::Array(inner) => format!(
+            "{}[]",
+            format_enum_type_markdown(
+                inner,
+                enum_link,
+                fallback_path,
+                type_lookup,
+            )
+        ),
+        Type::Map(k, v) => format!(
+            "map&lt;{}, {}&gt;",
+            format_type_markdown(k, fallback_path, type_lookup),
+            format_enum_type_markdown(
+                v,
+                enum_link,
+                fallback_path,
+                type_lookup
+            )
+        ),
+        _ => format_type_markdown(ty, fallback_path, type_lookup),
     }
 }
 
@@ -751,12 +966,13 @@ fn write_constants_table(
     }
 }
 
-fn write_enum_table(out: &mut String, def: &Struct) {
-    let mut items: Vec<(String, Option<ConstValue>, String)> = def
-        .fields()
+fn struct_enum_items(def: &Struct) -> Vec<EnumItem> {
+    def.fields()
         .map(|f| (f.name().to_string(), f.const_value(), format_table_doc(&f)))
-        .collect();
+        .collect()
+}
 
+fn sort_enum_items(items: &mut [EnumItem]) {
     let all_int = items
         .iter()
         .all(|(_, v, _)| matches!(v, Some(ConstValue::Integer(_))));
@@ -775,6 +991,25 @@ fn write_enum_table(out: &mut String, def: &Struct) {
     } else {
         items.sort_by(|a, b| a.0.cmp(&b.0));
     }
+}
+
+fn write_enum_items(
+    out: &mut String,
+    module_name: &str,
+    scope: Option<&str>,
+    items: &[EnumItem],
+) {
+    let prefix = match scope {
+        Some(scope) => format!("{module_name}.{scope}"),
+        None => module_name.to_string(),
+    };
+    if let Some((example, _, _)) = items.first() {
+        writeln!(
+            out,
+            "Constants exposed under `{prefix}` (e.g., `{prefix}.{example}`).\n"
+        )
+        .unwrap();
+    }
 
     let has_desc = items.iter().any(|(_, _, d)| !d.is_empty());
     if has_desc {
@@ -786,6 +1021,7 @@ fn write_enum_table(out: &mut String, def: &Struct) {
     }
     for (name, value, desc) in items {
         let val = value
+            .as_ref()
             .map(|v| format!("`{}`", escape_table_cell(&v.to_string())))
             .unwrap_or_default();
         if has_desc {

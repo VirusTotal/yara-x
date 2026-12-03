@@ -709,42 +709,48 @@ pub mod mods {
                 })
             }
 
-            /// Returns the bitmask flag set accepted by this field, if it is a
-            /// flags field.
-            pub fn flags(&self) -> Option<Flags<'_>> {
-                self.meta.flags.as_ref().map(|inner| Flags { inner })
+            /// Returns the enumeration of bitmask flags accepted by this field,
+            /// if it is a flags field.
+            pub fn flags(&self) -> Option<Enum<'_>> {
+                self.meta.flags.as_ref().map(|inner| Enum { inner })
+            }
+
+            /// Returns the enumeration definition for this field if its type
+            /// (or element/value type for arrays and maps) is an enum.
+            pub fn enum_type(&self) -> Option<Enum<'_>> {
+                self.meta.enum_type.as_ref().map(|inner| Enum { inner })
             }
         }
 
-        /// Describes the set of bitmask flag constants accepted by an integer
-        /// field.
+        /// Describes an enumeration of named integer constants referenced by a
+        /// field (either directly as an enum-typed field or as bitmask flags).
         #[derive(Clone, Debug, PartialEq, Eq)]
-        pub struct Flags<'a> {
-            inner: &'a types::FieldFlags,
+        pub struct Enum<'a> {
+            inner: &'a types::EnumInfo,
         }
 
-        impl<'a> Flags<'a> {
-            /// Returns the short name of this flag set (for example,
-            /// `Characteristics`).
+        impl<'a> Enum<'a> {
+            /// Returns the short name of this enumeration (for example,
+            /// `Characteristics` or `DriveType`).
             pub fn name(&self) -> &'a str {
                 self.inner.name.as_str()
             }
 
-            /// Returns the fully-qualified name of this flag set.
+            /// Returns the fully-qualified name of this enumeration.
             pub fn type_name(&self) -> &'a str {
                 self.inner.full_name.as_str()
             }
 
-            /// Returns true if the flag constants are exported inline in their
+            /// Returns true if the constants are exported inline in their
             /// enclosing scope (for example, `pe.DLL`) rather than grouped
-            /// under a named enum (for example, `mod.MyFlags.FOO`).
+            /// under a named enum (for example, `lnk.DriveType.CDROM`).
             pub fn is_inline(&self) -> bool {
                 self.inner.is_inline
             }
 
             /// Returns the dot-separated path under the module root where the
-            /// flag constants live, or `None` if they are exported directly on
-            /// the module root.
+            /// constants live, or `None` if they are exported directly on the
+            /// module root.
             pub fn scope(&self) -> Option<&'a str> {
                 if self.inner.path.is_empty() {
                     None
@@ -753,8 +759,8 @@ pub mod mods {
                 }
             }
 
-            /// Returns an iterator over the `(name, value)` pairs of all flags
-            /// in this set.
+            /// Returns an iterator over the `(name, value)` pairs of all items
+            /// in this enumeration.
             pub fn values(
                 &self,
             ) -> impl ExactSizeIterator<Item = (&'a str, i64)> + 'a

@@ -24,7 +24,7 @@
 | `is_signed` | `bool` | True if the executable contains a recognized digital signature. |
 | `linker_version` | [`Version`](#version) | Version of the linker used to generate the binary. |
 | `loader_flags` | `integer` | Flags used by obsolete loaders. |
-| `machine` | `integer` | Target architecture of the executable (e.g., x86, x64, ARM). |
+| `machine` | [`Machine`](#machine) | Target architecture of the executable (e.g., x86, x64, ARM). |
 | `number_of_delayed_imported_functions` | `integer` | Number of delayed imported functions across all delayed libraries. |
 | `number_of_delayed_imports` | `integer` | Number of delayed imported libraries. |
 | `number_of_exports` | `integer` | Number of exported symbols. |
@@ -36,7 +36,7 @@
 | `number_of_signatures` | `integer` | Number of digital signatures found in the file. *(Deprecated: use `pe.signatures.len()` instead.)* |
 | `number_of_symbols` | `integer` | Number of entries found in the COFF symbol table. |
 | `number_of_version_infos` | `integer` | Number of string-value pairs within the version info resource. |
-| `opthdr_magic` | `integer` | Magic number used to identify the optional header structure. |
+| `opthdr_magic` | [`OptionalMagic`](#optionalmagic) | Magic number used to identify the optional header structure. |
 | `os_version` | [`Version`](#version) | Minimum operating system version required to run the binary. |
 | `overlay` | [`Overlay`](#overlay) | Information regarding trailing data not mapped by sections. |
 | `pdb_path` | `string` | File path referencing the associated PDB symbol file. |
@@ -58,7 +58,7 @@
 | `size_of_stack_commit` | `integer` | Initial amount of physical memory committed for the stack. |
 | `size_of_stack_reserve` | `integer` | Total amount of virtual memory reserved for the stack. |
 | `size_of_uninitialized_data` | `integer` | Total size of all sections containing uninitialized data (BSS). |
-| `subsystem` | `integer` | Subsystem required to run this binary (e.g., GUI, CUI). |
+| `subsystem` | [`Subsystem`](#subsystem) | Subsystem required to run this binary (e.g., GUI, CUI). |
 | `subsystem_version` | [`Version`](#version) | Minimum subsystem version required to run the binary. |
 | `timestamp` | `integer` | Creation timestamp of the image, stored as a Unix epoch time. |
 | `version_info` | `map<string, string>` | Map representation of file version information attributes. |
@@ -334,7 +334,7 @@ the given file offset.
 | `name_string` | `string` | Text representation of the resource name. |
 | `offset` | `integer` | File offset pointing to the resource data. |
 | `rva` | `integer` | Relative virtual address (RVA) of the resource data. |
-| `type` | `integer` | Standard resource type classification (e.g., ICON, VERSION). |
+| `type` | [`ResourceType`](#resourcetype) | Standard resource type classification (e.g., ICON, VERSION). |
 | `type_string` | `string` | Text representation of the resource type for custom classifications. |
 
 ### RichSignature
@@ -539,84 +539,114 @@ Bitmask constants exposed under `pe` (e.g., `pe.SECTION_SCALE_INDEX`).
 | `IMAGE_DIRECTORY_ENTRY_RESOURCE` | `integer` | `2` |
 | `IMAGE_DIRECTORY_ENTRY_SECURITY` | `integer` | `4` |
 | `IMAGE_DIRECTORY_ENTRY_TLS` | `integer` | `9` |
-| `IMAGE_NT_OPTIONAL_HDR32_MAGIC` | `integer` | `267` |
-| `IMAGE_NT_OPTIONAL_HDR64_MAGIC` | `integer` | `523` |
-| `IMAGE_ROM_OPTIONAL_HDR_MAGIC` | `integer` | `263` |
 | `IMPORT_ANY` | `integer` | `3` |
 | `IMPORT_DELAYED` | `integer` | `2` |
 | `IMPORT_STANDARD` | `integer` | `1` |
-| `MACHINE_ALPHA` | `integer` | `388` |
-| `MACHINE_ALPHA64` | `integer` | `644` |
-| `MACHINE_AM33` | `integer` | `467` |
-| `MACHINE_AMD64` | `integer` | `34404` |
-| `MACHINE_ARM` | `integer` | `448` |
-| `MACHINE_ARM64` | `integer` | `43620` |
-| `MACHINE_ARM64EC` | `integer` | `42561` |
-| `MACHINE_ARM64X` | `integer` | `42574` |
-| `MACHINE_ARMNT` | `integer` | `452` |
-| `MACHINE_AXP64` | `integer` | `644` |
-| `MACHINE_CEE` | `integer` | `49390` |
-| `MACHINE_CEF` | `integer` | `3311` |
-| `MACHINE_EBC` | `integer` | `3772` |
-| `MACHINE_I386` | `integer` | `332` |
-| `MACHINE_IA64` | `integer` | `512` |
-| `MACHINE_LOONGARCH32` | `integer` | `25138` |
-| `MACHINE_LOONGARCH64` | `integer` | `25188` |
-| `MACHINE_M32R` | `integer` | `36929` |
-| `MACHINE_MIPS16` | `integer` | `614` |
-| `MACHINE_MIPSFPU` | `integer` | `870` |
-| `MACHINE_MIPSFPU16` | `integer` | `1126` |
-| `MACHINE_POWERPC` | `integer` | `496` |
-| `MACHINE_POWERPCFP` | `integer` | `497` |
-| `MACHINE_R10000` | `integer` | `360` |
-| `MACHINE_R3000` | `integer` | `354` |
-| `MACHINE_R3000BE` | `integer` | `352` |
-| `MACHINE_R4000` | `integer` | `358` |
-| `MACHINE_RISCV128` | `integer` | `20776` |
-| `MACHINE_RISCV32` | `integer` | `20530` |
-| `MACHINE_RISCV64` | `integer` | `20580` |
-| `MACHINE_SH3` | `integer` | `418` |
-| `MACHINE_SH3DSP` | `integer` | `419` |
-| `MACHINE_SH3E` | `integer` | `420` |
-| `MACHINE_SH4` | `integer` | `422` |
-| `MACHINE_SH5` | `integer` | `424` |
-| `MACHINE_TARGET_HOST` | `integer` | `1` |
-| `MACHINE_THUMB` | `integer` | `450` |
-| `MACHINE_TRICORE` | `integer` | `1312` |
-| `MACHINE_UNKNOWN` | `integer` | `0` |
-| `MACHINE_WCEMIPSV2` | `integer` | `361` |
-| `RESOURCE_TYPE_ACCELERATOR` | `integer` | `9` |
-| `RESOURCE_TYPE_ANICURSOR` | `integer` | `21` |
-| `RESOURCE_TYPE_ANIICON` | `integer` | `22` |
-| `RESOURCE_TYPE_BITMAP` | `integer` | `2` |
-| `RESOURCE_TYPE_CURSOR` | `integer` | `1` |
-| `RESOURCE_TYPE_DIALOG` | `integer` | `5` |
-| `RESOURCE_TYPE_DLGINCLUDE` | `integer` | `17` |
-| `RESOURCE_TYPE_FONT` | `integer` | `8` |
-| `RESOURCE_TYPE_FONTDIR` | `integer` | `7` |
-| `RESOURCE_TYPE_GROUP_CURSOR` | `integer` | `12` |
-| `RESOURCE_TYPE_GROUP_ICON` | `integer` | `14` |
-| `RESOURCE_TYPE_HTML` | `integer` | `23` |
-| `RESOURCE_TYPE_ICON` | `integer` | `3` |
-| `RESOURCE_TYPE_MANIFEST` | `integer` | `24` |
-| `RESOURCE_TYPE_MENU` | `integer` | `4` |
-| `RESOURCE_TYPE_MESSAGETABLE` | `integer` | `11` |
-| `RESOURCE_TYPE_PLUGPLAY` | `integer` | `19` |
-| `RESOURCE_TYPE_RCDATA` | `integer` | `10` |
-| `RESOURCE_TYPE_STRING` | `integer` | `6` |
-| `RESOURCE_TYPE_VERSION` | `integer` | `16` |
-| `RESOURCE_TYPE_VXD` | `integer` | `20` |
-| `SUBSYSTEM_EFI_APPLICATION` | `integer` | `10` |
-| `SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER` | `integer` | `11` |
-| `SUBSYSTEM_EFI_ROM_IMAGE` | `integer` | `13` |
-| `SUBSYSTEM_EFI_RUNTIME_DRIVER` | `integer` | `12` |
-| `SUBSYSTEM_NATIVE` | `integer` | `1` |
-| `SUBSYSTEM_NATIVE_WINDOWS` | `integer` | `8` |
-| `SUBSYSTEM_OS2_CUI` | `integer` | `5` |
-| `SUBSYSTEM_POSIX_CUI` | `integer` | `7` |
-| `SUBSYSTEM_UNKNOWN` | `integer` | `0` |
-| `SUBSYSTEM_WINDOWS_BOOT_APPLICATION` | `integer` | `16` |
-| `SUBSYSTEM_WINDOWS_CE_GUI` | `integer` | `9` |
-| `SUBSYSTEM_WINDOWS_CUI` | `integer` | `3` |
-| `SUBSYSTEM_WINDOWS_GUI` | `integer` | `2` |
-| `SUBSYSTEM_XBOX` | `integer` | `14` |
+
+## Enums
+
+### Machine
+
+Constants exposed under `pe` (e.g., `pe.MACHINE_UNKNOWN`).
+
+| Name | Value |
+| --- | --- |
+| `MACHINE_UNKNOWN` | `0` |
+| `MACHINE_TARGET_HOST` | `1` |
+| `MACHINE_I386` | `332` |
+| `MACHINE_R3000BE` | `352` |
+| `MACHINE_R3000` | `354` |
+| `MACHINE_R4000` | `358` |
+| `MACHINE_R10000` | `360` |
+| `MACHINE_WCEMIPSV2` | `361` |
+| `MACHINE_ALPHA` | `388` |
+| `MACHINE_SH3` | `418` |
+| `MACHINE_SH3DSP` | `419` |
+| `MACHINE_SH3E` | `420` |
+| `MACHINE_SH4` | `422` |
+| `MACHINE_SH5` | `424` |
+| `MACHINE_ARM` | `448` |
+| `MACHINE_THUMB` | `450` |
+| `MACHINE_ARMNT` | `452` |
+| `MACHINE_AM33` | `467` |
+| `MACHINE_POWERPC` | `496` |
+| `MACHINE_POWERPCFP` | `497` |
+| `MACHINE_IA64` | `512` |
+| `MACHINE_MIPS16` | `614` |
+| `MACHINE_ALPHA64` | `644` |
+| `MACHINE_AXP64` | `644` |
+| `MACHINE_MIPSFPU` | `870` |
+| `MACHINE_MIPSFPU16` | `1126` |
+| `MACHINE_TRICORE` | `1312` |
+| `MACHINE_CEF` | `3311` |
+| `MACHINE_EBC` | `3772` |
+| `MACHINE_RISCV32` | `20530` |
+| `MACHINE_RISCV64` | `20580` |
+| `MACHINE_RISCV128` | `20776` |
+| `MACHINE_LOONGARCH32` | `25138` |
+| `MACHINE_LOONGARCH64` | `25188` |
+| `MACHINE_AMD64` | `34404` |
+| `MACHINE_M32R` | `36929` |
+| `MACHINE_ARM64EC` | `42561` |
+| `MACHINE_ARM64X` | `42574` |
+| `MACHINE_ARM64` | `43620` |
+| `MACHINE_CEE` | `49390` |
+
+### OptionalMagic
+
+Constants exposed under `pe` (e.g., `pe.IMAGE_ROM_OPTIONAL_HDR_MAGIC`).
+
+| Name | Value |
+| --- | --- |
+| `IMAGE_ROM_OPTIONAL_HDR_MAGIC` | `263` |
+| `IMAGE_NT_OPTIONAL_HDR32_MAGIC` | `267` |
+| `IMAGE_NT_OPTIONAL_HDR64_MAGIC` | `523` |
+
+### ResourceType
+
+Constants exposed under `pe` (e.g., `pe.RESOURCE_TYPE_CURSOR`).
+
+| Name | Value |
+| --- | --- |
+| `RESOURCE_TYPE_CURSOR` | `1` |
+| `RESOURCE_TYPE_BITMAP` | `2` |
+| `RESOURCE_TYPE_ICON` | `3` |
+| `RESOURCE_TYPE_MENU` | `4` |
+| `RESOURCE_TYPE_DIALOG` | `5` |
+| `RESOURCE_TYPE_STRING` | `6` |
+| `RESOURCE_TYPE_FONTDIR` | `7` |
+| `RESOURCE_TYPE_FONT` | `8` |
+| `RESOURCE_TYPE_ACCELERATOR` | `9` |
+| `RESOURCE_TYPE_RCDATA` | `10` |
+| `RESOURCE_TYPE_MESSAGETABLE` | `11` |
+| `RESOURCE_TYPE_GROUP_CURSOR` | `12` |
+| `RESOURCE_TYPE_GROUP_ICON` | `14` |
+| `RESOURCE_TYPE_VERSION` | `16` |
+| `RESOURCE_TYPE_DLGINCLUDE` | `17` |
+| `RESOURCE_TYPE_PLUGPLAY` | `19` |
+| `RESOURCE_TYPE_VXD` | `20` |
+| `RESOURCE_TYPE_ANICURSOR` | `21` |
+| `RESOURCE_TYPE_ANIICON` | `22` |
+| `RESOURCE_TYPE_HTML` | `23` |
+| `RESOURCE_TYPE_MANIFEST` | `24` |
+
+### Subsystem
+
+Constants exposed under `pe` (e.g., `pe.SUBSYSTEM_UNKNOWN`).
+
+| Name | Value |
+| --- | --- |
+| `SUBSYSTEM_UNKNOWN` | `0` |
+| `SUBSYSTEM_NATIVE` | `1` |
+| `SUBSYSTEM_WINDOWS_GUI` | `2` |
+| `SUBSYSTEM_WINDOWS_CUI` | `3` |
+| `SUBSYSTEM_OS2_CUI` | `5` |
+| `SUBSYSTEM_POSIX_CUI` | `7` |
+| `SUBSYSTEM_NATIVE_WINDOWS` | `8` |
+| `SUBSYSTEM_WINDOWS_CE_GUI` | `9` |
+| `SUBSYSTEM_EFI_APPLICATION` | `10` |
+| `SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER` | `11` |
+| `SUBSYSTEM_EFI_RUNTIME_DRIVER` | `12` |
+| `SUBSYSTEM_EFI_ROM_IMAGE` | `13` |
+| `SUBSYSTEM_XBOX` | `14` |
+| `SUBSYSTEM_WINDOWS_BOOT_APPLICATION` | `16` |
