@@ -708,6 +708,62 @@ pub mod mods {
                     }
                 })
             }
+
+            /// Returns the bitmask flag set accepted by this field, if it is a
+            /// flags field.
+            pub fn flags(&self) -> Option<Flags<'_>> {
+                self.meta.flags.as_ref().map(|inner| Flags { inner })
+            }
+        }
+
+        /// Describes the set of bitmask flag constants accepted by an integer
+        /// field.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Flags<'a> {
+            inner: &'a types::FieldFlags,
+        }
+
+        impl<'a> Flags<'a> {
+            /// Returns the short name of this flag set (for example,
+            /// `Characteristics`).
+            pub fn name(&self) -> &'a str {
+                self.inner.name.as_str()
+            }
+
+            /// Returns the fully-qualified name of this flag set.
+            pub fn type_name(&self) -> &'a str {
+                self.inner.full_name.as_str()
+            }
+
+            /// Returns true if the flag constants are exported inline in their
+            /// enclosing scope (for example, `pe.DLL`) rather than grouped
+            /// under a named enum (for example, `mod.MyFlags.FOO`).
+            pub fn is_inline(&self) -> bool {
+                self.inner.is_inline
+            }
+
+            /// Returns the dot-separated path under the module root where the
+            /// flag constants live, or `None` if they are exported directly on
+            /// the module root.
+            pub fn scope(&self) -> Option<&'a str> {
+                if self.inner.path.is_empty() {
+                    None
+                } else {
+                    Some(self.inner.path.as_str())
+                }
+            }
+
+            /// Returns an iterator over the `(name, value)` pairs of all flags
+            /// in this set.
+            pub fn values(
+                &self,
+            ) -> impl ExactSizeIterator<Item = (&'a str, i64)> + 'a
+            {
+                self.inner
+                    .values
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), *value))
+            }
         }
 
         /// The compile-time value of a constant field.

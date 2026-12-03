@@ -23,9 +23,11 @@ fn gfm_slug(heading: &str) -> String {
 #[test]
 fn doc_goldenfiles() {
     // Representative modules covering fields, nested/shared types, constants,
+    // bitmask flags (including shared flag sets and explicit enum values),
     // non-inline enums, overloaded functions, namespace-flattened functions,
     // struct methods (without implicit receiver), and deprecation notices.
-    let modules = ["crx", "cuckoo", "dotnet", "hash", "lnk", "pe", "zip"];
+    let modules =
+        ["crx", "cuckoo", "dotnet", "hash", "lnk", "macho", "pe", "zip"];
     let mut mint = goldenfile::Mint::new(".");
 
     for module in modules {

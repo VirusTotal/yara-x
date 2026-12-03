@@ -6,11 +6,11 @@
 | --- | --- | --- |
 | `base_of_code` | `integer` | Relative virtual address (RVA) of the beginning of the code section. |
 | `base_of_data` | `integer` | Relative virtual address (RVA) of the beginning of the data section. |
-| `characteristics` | `integer` | Bitwise flags indicating attributes of the file (e.g., executable, DLL). |
+| `characteristics` | `integer` (flags: [`Characteristics`](#characteristics)) | Bitwise flags indicating attributes of the file (e.g., executable, DLL). |
 | `checksum` | `integer` | Checksum of the image file. |
 | `data_directories` | [`DirEntry`](#direntry)[] | Standard data directories array (e.g., Imports, Exports, Resources). |
 | `delayed_import_details` | [`Import`](#import)[] | Delayed library and function import descriptions. |
-| `dll_characteristics` | `integer` | Bitwise flags indicating DLL characteristics (e.g., ASLR, DEP). |
+| `dll_characteristics` | `integer` (flags: [`DllCharacteristics`](#dllcharacteristics)) | Bitwise flags indicating DLL characteristics (e.g., ASLR, DEP). |
 | `dll_name` | `string` | Filename of the dynamic-link library, if the image is a DLL. |
 | `entry_point` | `integer` | Entry point as a file offset. |
 | `entry_point_raw` | `integer` | Entry point as it appears in the PE header (RVA). |
@@ -378,7 +378,7 @@ Returns the number of toolid records matching the given version.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `characteristics` | `integer` | Characteristics and access attributes of the section. |
+| `characteristics` | `integer` (flags: [`SectionCharacteristics`](#sectioncharacteristics)) | Characteristics and access attributes of the section. |
 | `full_name` | `string` | For section names longer than 8 bytes, the name in the section table (and in the `name` field) contains a forward slash (/) followed by an ASCII representation of a decimal number that is an offset into the string table. (examples: "/4", "/123") This mechanism is described in the MSDN and used by GNU compilers. When this scenario occurs, the `full_name` field holds the actual section name. In all other cases, it simply duplicates the content of the `name` field. See: https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-image_section_header#members |
 | `name` | `string` | Section name as listed in the section table. The data type is `bytes` instead of `string` so that it can accommodate invalid UTF-8 content. The length is 8 bytes at most. |
 | `number_of_line_numbers` | `integer` | Total count of line-number records for the section. |
@@ -436,21 +436,93 @@ Returns true if the signature was valid on the date indicated by `timestamp`.
 | `major` | `integer` | Major version number. |
 | `minor` | `integer` | Minor version number. |
 
+## Flags
+
+### Characteristics
+
+Bitmask constants exposed under `pe` (e.g., `pe.RELOCS_STRIPPED`).
+
+| Name | Value |
+| --- | --- |
+| `RELOCS_STRIPPED` | `0x0001` |
+| `EXECUTABLE_IMAGE` | `0x0002` |
+| `LINE_NUMS_STRIPPED` | `0x0004` |
+| `LOCAL_SYMS_STRIPPED` | `0x0008` |
+| `AGGRESIVE_WS_TRIM` | `0x0010` |
+| `LARGE_ADDRESS_AWARE` | `0x0020` |
+| `BYTES_REVERSED_LO` | `0x0080` |
+| `MACHINE_32BIT` | `0x0100` |
+| `DEBUG_STRIPPED` | `0x0200` |
+| `REMOVABLE_RUN_FROM_SWAP` | `0x0400` |
+| `NET_RUN_FROM_SWAP` | `0x0800` |
+| `SYSTEM` | `0x1000` |
+| `DLL` | `0x2000` |
+| `UP_SYSTEM_ONLY` | `0x4000` |
+| `BYTES_REVERSED_HI` | `0x8000` |
+
+### DllCharacteristics
+
+Bitmask constants exposed under `pe` (e.g., `pe.HIGH_ENTROPY_VA`).
+
+| Name | Value |
+| --- | --- |
+| `HIGH_ENTROPY_VA` | `0x0020` |
+| `DYNAMIC_BASE` | `0x0040` |
+| `FORCE_INTEGRITY` | `0x0080` |
+| `NX_COMPAT` | `0x0100` |
+| `NO_ISOLATION` | `0x0200` |
+| `NO_SEH` | `0x0400` |
+| `NO_BIND` | `0x0800` |
+| `APPCONTAINER` | `0x1000` |
+| `WDM_DRIVER` | `0x2000` |
+| `GUARD_CF` | `0x4000` |
+| `TERMINAL_SERVER_AWARE` | `0x8000` |
+
+### SectionCharacteristics
+
+Bitmask constants exposed under `pe` (e.g., `pe.SECTION_SCALE_INDEX`).
+
+| Name | Value |
+| --- | --- |
+| `SECTION_SCALE_INDEX` | `0x00000001` |
+| `SECTION_NO_PAD` | `0x00000008` |
+| `SECTION_CNT_CODE` | `0x00000020` |
+| `SECTION_CNT_INITIALIZED_DATA` | `0x00000040` |
+| `SECTION_CNT_UNINITIALIZED_DATA` | `0x00000080` |
+| `SECTION_LNK_OTHER` | `0x00000100` |
+| `SECTION_LNK_INFO` | `0x00000200` |
+| `SECTION_LNK_REMOVE` | `0x00000800` |
+| `SECTION_LNK_COMDAT` | `0x00001000` |
+| `SECTION_NO_DEFER_SPEC_EXC` | `0x00004000` |
+| `SECTION_GPREL` | `0x00008000` |
+| `SECTION_ALIGN_1BYTES` | `0x00100000` |
+| `SECTION_ALIGN_2BYTES` | `0x00200000` |
+| `SECTION_ALIGN_4BYTES` | `0x00300000` |
+| `SECTION_ALIGN_8BYTES` | `0x00400000` |
+| `SECTION_ALIGN_16BYTES` | `0x00500000` |
+| `SECTION_ALIGN_32BYTES` | `0x00600000` |
+| `SECTION_ALIGN_64BYTES` | `0x00700000` |
+| `SECTION_ALIGN_128BYTES` | `0x00800000` |
+| `SECTION_ALIGN_256BYTES` | `0x00900000` |
+| `SECTION_ALIGN_512BYTES` | `0x00a00000` |
+| `SECTION_ALIGN_1024BYTES` | `0x00b00000` |
+| `SECTION_ALIGN_2048BYTES` | `0x00c00000` |
+| `SECTION_ALIGN_4096BYTES` | `0x00d00000` |
+| `SECTION_ALIGN_8192BYTES` | `0x00e00000` |
+| `SECTION_ALIGN_MASK` | `0x00f00000` |
+| `SECTION_LNK_NRELOC_OVFL` | `0x01000000` |
+| `SECTION_MEM_DISCARDABLE` | `0x02000000` |
+| `SECTION_MEM_NOT_CACHED` | `0x04000000` |
+| `SECTION_MEM_NOT_PAGED` | `0x08000000` |
+| `SECTION_MEM_SHARED` | `0x10000000` |
+| `SECTION_MEM_EXECUTE` | `0x20000000` |
+| `SECTION_MEM_READ` | `0x40000000` |
+| `SECTION_MEM_WRITE` | `0x80000000` |
+
 ## Constants
 
 | Name | Type | Value |
 | --- | --- | --- |
-| `AGGRESIVE_WS_TRIM` | `integer` | `16` |
-| `APPCONTAINER` | `integer` | `4096` |
-| `BYTES_REVERSED_HI` | `integer` | `32768` |
-| `BYTES_REVERSED_LO` | `integer` | `128` |
-| `DEBUG_STRIPPED` | `integer` | `512` |
-| `DLL` | `integer` | `8192` |
-| `DYNAMIC_BASE` | `integer` | `64` |
-| `EXECUTABLE_IMAGE` | `integer` | `2` |
-| `FORCE_INTEGRITY` | `integer` | `128` |
-| `GUARD_CF` | `integer` | `16384` |
-| `HIGH_ENTROPY_VA` | `integer` | `32` |
 | `IMAGE_DIRECTORY_ENTRY_ARCHITECTURE` | `integer` | `7` |
 | `IMAGE_DIRECTORY_ENTRY_BASERELOC` | `integer` | `5` |
 | `IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT` | `integer` | `11` |
@@ -473,10 +545,6 @@ Returns true if the signature was valid on the date indicated by `timestamp`.
 | `IMPORT_ANY` | `integer` | `3` |
 | `IMPORT_DELAYED` | `integer` | `2` |
 | `IMPORT_STANDARD` | `integer` | `1` |
-| `LARGE_ADDRESS_AWARE` | `integer` | `32` |
-| `LINE_NUMS_STRIPPED` | `integer` | `4` |
-| `LOCAL_SYMS_STRIPPED` | `integer` | `8` |
-| `MACHINE_32BIT` | `integer` | `256` |
 | `MACHINE_ALPHA` | `integer` | `388` |
 | `MACHINE_ALPHA64` | `integer` | `644` |
 | `MACHINE_AM33` | `integer` | `467` |
@@ -517,13 +585,6 @@ Returns true if the signature was valid on the date indicated by `timestamp`.
 | `MACHINE_TRICORE` | `integer` | `1312` |
 | `MACHINE_UNKNOWN` | `integer` | `0` |
 | `MACHINE_WCEMIPSV2` | `integer` | `361` |
-| `NET_RUN_FROM_SWAP` | `integer` | `2048` |
-| `NO_BIND` | `integer` | `2048` |
-| `NO_ISOLATION` | `integer` | `512` |
-| `NO_SEH` | `integer` | `1024` |
-| `NX_COMPAT` | `integer` | `256` |
-| `RELOCS_STRIPPED` | `integer` | `1` |
-| `REMOVABLE_RUN_FROM_SWAP` | `integer` | `1024` |
 | `RESOURCE_TYPE_ACCELERATOR` | `integer` | `9` |
 | `RESOURCE_TYPE_ANICURSOR` | `integer` | `21` |
 | `RESOURCE_TYPE_ANIICON` | `integer` | `22` |
@@ -545,40 +606,6 @@ Returns true if the signature was valid on the date indicated by `timestamp`.
 | `RESOURCE_TYPE_STRING` | `integer` | `6` |
 | `RESOURCE_TYPE_VERSION` | `integer` | `16` |
 | `RESOURCE_TYPE_VXD` | `integer` | `20` |
-| `SECTION_ALIGN_1024BYTES` | `integer` | `11534336` |
-| `SECTION_ALIGN_128BYTES` | `integer` | `8388608` |
-| `SECTION_ALIGN_16BYTES` | `integer` | `5242880` |
-| `SECTION_ALIGN_1BYTES` | `integer` | `1048576` |
-| `SECTION_ALIGN_2048BYTES` | `integer` | `12582912` |
-| `SECTION_ALIGN_256BYTES` | `integer` | `9437184` |
-| `SECTION_ALIGN_2BYTES` | `integer` | `2097152` |
-| `SECTION_ALIGN_32BYTES` | `integer` | `6291456` |
-| `SECTION_ALIGN_4096BYTES` | `integer` | `13631488` |
-| `SECTION_ALIGN_4BYTES` | `integer` | `3145728` |
-| `SECTION_ALIGN_512BYTES` | `integer` | `10485760` |
-| `SECTION_ALIGN_64BYTES` | `integer` | `7340032` |
-| `SECTION_ALIGN_8192BYTES` | `integer` | `14680064` |
-| `SECTION_ALIGN_8BYTES` | `integer` | `4194304` |
-| `SECTION_ALIGN_MASK` | `integer` | `15728640` |
-| `SECTION_CNT_CODE` | `integer` | `32` |
-| `SECTION_CNT_INITIALIZED_DATA` | `integer` | `64` |
-| `SECTION_CNT_UNINITIALIZED_DATA` | `integer` | `128` |
-| `SECTION_GPREL` | `integer` | `32768` |
-| `SECTION_LNK_COMDAT` | `integer` | `4096` |
-| `SECTION_LNK_INFO` | `integer` | `512` |
-| `SECTION_LNK_NRELOC_OVFL` | `integer` | `16777216` |
-| `SECTION_LNK_OTHER` | `integer` | `256` |
-| `SECTION_LNK_REMOVE` | `integer` | `2048` |
-| `SECTION_MEM_DISCARDABLE` | `integer` | `33554432` |
-| `SECTION_MEM_EXECUTE` | `integer` | `536870912` |
-| `SECTION_MEM_NOT_CACHED` | `integer` | `67108864` |
-| `SECTION_MEM_NOT_PAGED` | `integer` | `134217728` |
-| `SECTION_MEM_READ` | `integer` | `1073741824` |
-| `SECTION_MEM_SHARED` | `integer` | `268435456` |
-| `SECTION_MEM_WRITE` | `integer` | `2147483648` |
-| `SECTION_NO_DEFER_SPEC_EXC` | `integer` | `16384` |
-| `SECTION_NO_PAD` | `integer` | `8` |
-| `SECTION_SCALE_INDEX` | `integer` | `1` |
 | `SUBSYSTEM_EFI_APPLICATION` | `integer` | `10` |
 | `SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER` | `integer` | `11` |
 | `SUBSYSTEM_EFI_ROM_IMAGE` | `integer` | `13` |
@@ -593,7 +620,3 @@ Returns true if the signature was valid on the date indicated by `timestamp`.
 | `SUBSYSTEM_WINDOWS_CUI` | `integer` | `3` |
 | `SUBSYSTEM_WINDOWS_GUI` | `integer` | `2` |
 | `SUBSYSTEM_XBOX` | `integer` | `14` |
-| `SYSTEM` | `integer` | `4096` |
-| `TERMINAL_SERVER_AWARE` | `integer` | `32768` |
-| `UP_SYSTEM_ONLY` | `integer` | `16384` |
-| `WDM_DRIVER` | `integer` | `8192` |

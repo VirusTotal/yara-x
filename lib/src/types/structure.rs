@@ -214,6 +214,24 @@ impl From<MessageField<protos::DeprecationNotice>> for DeprecationNotice {
     }
 }
 
+/// Describes the set of bitmask flag constants accepted by an integer field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FieldFlags {
+    /// Fully-qualified name uniquely identifying this flag set (for example,
+    /// `pe.Characteristics`).
+    pub full_name: String,
+    /// Short name of this flag set (for example, `Characteristics`).
+    pub name: String,
+    /// True if the flag constants are exported inline in their enclosing
+    /// scope rather than under a named enum structure.
+    pub is_inline: bool,
+    /// Dot-separated path under the module root where the constants live, or
+    /// empty when exported directly on the module root.
+    pub path: String,
+    /// `(name, value)` pairs for each flag constant in the set.
+    pub values: Vec<(String, i64)>,
+}
+
 /// Compile-time metadata associated with a field in a [`Struct`].
 ///
 /// This metadata is stored in [`Struct::field_meta`] and shared across all
@@ -227,6 +245,10 @@ pub(crate) struct StructFieldMeta {
     /// rule. This is `None` for non-deprecated fields.
     #[serde(skip)]
     pub deprecation_notice: Option<DeprecationNotice>,
+    /// Bitmask flag constants accepted by this field, if annotated with
+    /// `[(yara.field_options).fmt = "flags:<EnumName>"]`.
+    #[serde(skip)]
+    pub flags: Option<FieldFlags>,
     /// Description of the field extracted from the .proto file.
     #[serde(skip)]
     pub doc: Option<&'static str>,
@@ -349,8 +371,9 @@ impl ProtoStructSchema {
             let acl = Struct::acl(&field_schema.descriptor);
             let deprecation_notice =
                 Struct::deprecation_notice(&field_schema.descriptor);
+            let flags = Struct::field_flags(&field_schema.descriptor);
             let doc = Struct::field_doc(msg_descriptor.full_name(), number);
-            let meta = StructFieldMeta { acl, deprecation_notice, doc };
+            let meta = StructFieldMeta { acl, deprecation_notice, flags, doc };
             if field_meta.insert(name, meta).is_some() {
                 panic!(
                     "duplicate field name in message `{}`",
@@ -547,14 +570,14 @@ impl Struct {
         }
     }
 
-    /// Adds new fields to the structure corresponding to the values in the
-    /// given enum.
-    fn add_enum_fields(&mut self, enum_descriptor: &EnumDescriptor) {
+    /// Returns the dot-separated path under the module root where an enum's
+    /// values (when `inline = true`) or the enum structure itself (when
+    /// `inline = false`) are exposed.
+    fn enum_path(enum_descriptor: &EnumDescriptor) -> String {
         let mut enclosing_msg = enum_descriptor.enclosing_message();
         let mut path = Vec::new();
 
-        let is_inline = Self::enum_is_inline(enum_descriptor);
-        if !is_inline {
+        if !Self::enum_is_inline(enum_descriptor) {
             path.push(Self::enum_name(enum_descriptor));
         }
 
@@ -565,7 +588,14 @@ impl Struct {
             enclosing_msg = msg.enclosing_message()
         }
 
-        let path = path.iter().rev().join(".");
+        path.iter().rev().join(".")
+    }
+
+    /// Adds new fields to the structure corresponding to the values in the
+    /// given enum.
+    fn add_enum_fields(&mut self, enum_descriptor: &EnumDescriptor) {
+        let is_inline = Self::enum_is_inline(enum_descriptor);
+        let path = Self::enum_path(enum_descriptor);
 
         if !is_inline {
             let enum_struct = self.get_or_create_struct(&path);
@@ -1082,6 +1112,68 @@ impl Struct {
                     })
                     .collect()
             })
+    }
+
+    fn find_enum(
+        msg_descriptor: &MessageDescriptor,
+        name: &str,
+    ) -> Option<EnumDescriptor> {
+        let mut current = Some(msg_descriptor.clone());
+        while let Some(msg) = current {
+            if let Some(e) = msg
+                .nested_enums()
+                .find(|e| e.name() == name || e.full_name() == name)
+            {
+                return Some(e);
+            }
+            current = msg.enclosing_message();
+        }
+        msg_descriptor
+            .file_descriptor()
+            .enums()
+            .find(|e| e.name() == name || e.full_name() == name)
+    }
+
+    /// Given a [`FieldDescriptor`], returns the bitmask flag definitions
+    /// declared via `[(yara.field_options).fmt = "flags:<EnumName>"]`, if any.
+    fn field_flags(field_descriptor: &FieldDescriptor) -> Option<FieldFlags> {
+        let fmt = field_options
+            .get(&field_descriptor.proto().options)
+            .and_then(|options| options.fmt)?;
+        let flags_enum_name = fmt.strip_prefix("flags:")?;
+        let msg_descriptor = field_descriptor.containing_message();
+
+        let enum_descriptor = Self::find_enum(&msg_descriptor, flags_enum_name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "field `{}` declared as `flags:{}`, but enum `{}` was not found",
+                    field_descriptor.full_name(),
+                    flags_enum_name,
+                    flags_enum_name
+                )
+            });
+
+        let values = enum_descriptor
+            .values()
+            .map(|item| {
+                let value = Self::enum_value_i64(&item).unwrap_or_else(|| {
+                    panic!(
+                        "flag `{}.{}` must have an integer value",
+                        enum_descriptor.full_name(),
+                        item.name()
+                    )
+                });
+                (item.name().to_owned(), value)
+            })
+            .collect();
+
+        Some(FieldFlags {
+            full_name: enum_descriptor.full_name().to_owned(),
+            name: Self::enum_name(&enum_descriptor),
+            is_inline: Self::enum_is_inline(&enum_descriptor),
+            path: Self::enum_path(&enum_descriptor),
+            values,
+        })
     }
 
     fn field_doc(msg_name: &str, field_number: u64) -> Option<&'static str> {

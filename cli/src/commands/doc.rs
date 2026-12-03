@@ -34,17 +34,35 @@ enum TypeKey {
     Anonymous(String),
 }
 
+#[derive(Clone)]
+struct OwnedFlags {
+    type_name: String,
+    name: String,
+    is_inline: bool,
+    scope: Option<String>,
+    values: Vec<(String, i64)>,
+}
+
+struct FlagSetInfo {
+    type_name: String,
+    display_name: String,
+    anchor: String,
+    scope: Option<String>,
+    values: Vec<(String, i64)>,
+}
+
 struct TypeInfo {
     key: TypeKey,
     display_name: String,
     anchor: String,
-    def: Struct,
+    part: PartitionedStruct,
 }
 
 struct FieldRow {
     name: String,
     ty: Type,
     path: String,
+    flags: Option<OwnedFlags>,
     description: String,
 }
 
@@ -73,7 +91,7 @@ struct PartitionedStruct {
 }
 
 fn render_module_doc(module_name: &str, root: &Struct) -> String {
-    let root_partition = partition_struct(root, "");
+    let mut root_partition = partition_struct(root, "");
 
     // Collect every referenced nested struct type once (BFS), deduplicating
     // shared protobuf messages by their fully-qualified type name.
@@ -83,40 +101,92 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
     }
 
     let mut queue: VecDeque<(TypeKey, String, Struct)> = VecDeque::new();
-    let mut collected: Vec<(TypeKey, Struct)> = Vec::new();
+    let mut collected: Vec<(TypeKey, String, PartitionedStruct)> = Vec::new();
+    let mut seen_flags: HashSet<String> = HashSet::new();
+    let mut collected_flags: Vec<OwnedFlags> = Vec::new();
 
     enqueue_partition(&root_partition, &mut seen, &mut queue);
+    collect_partition_flags(
+        &root_partition,
+        &mut seen_flags,
+        &mut collected_flags,
+    );
 
     while let Some((key, path, def)) = queue.pop_front() {
         let part = partition_struct(&def, &path);
         enqueue_partition(&part, &mut seen, &mut queue);
-        collected.push((key, def));
+        collect_partition_flags(&part, &mut seen_flags, &mut collected_flags);
+        collected.push((key, path, part));
+    }
+
+    // Track flag constants and non-inline flag enums emitted under `## Flags`
+    // so they are not duplicated in `## Constants` or `## Enums`.
+    let mut inline_root_flags: HashSet<String> = HashSet::new();
+    let mut inline_scoped_flags: HashSet<(String, String)> = HashSet::new();
+    let mut non_inline_flag_scopes: HashSet<String> = HashSet::new();
+    for flag_set in &collected_flags {
+        if flag_set.is_inline {
+            match flag_set.scope.as_deref() {
+                None => {
+                    for (name, _) in &flag_set.values {
+                        inline_root_flags.insert(name.clone());
+                    }
+                }
+                Some(scope) => {
+                    for (name, _) in &flag_set.values {
+                        inline_scoped_flags
+                            .insert((scope.to_string(), name.clone()));
+                    }
+                }
+            }
+        } else if let Some(scope) = &flag_set.scope {
+            non_inline_flag_scopes.insert(scope.clone());
+        }
+    }
+
+    root_partition.constants.retain(|c| !inline_root_flags.contains(&c.name));
+    root_partition.enums.retain(|e| !non_inline_flag_scopes.contains(&e.name));
+    for (_, path, part) in &mut collected {
+        part.constants.retain(|c| {
+            !inline_scoped_flags.contains(&(path.clone(), c.name.clone()))
+        });
+        part.enums.retain(|e| {
+            !non_inline_flag_scopes.contains(&join_path(path, &e.name))
+        });
     }
 
     // Assign short, unambiguous display names to collected types.
     let mut short_counts: HashMap<String, usize> = HashMap::new();
-    for (key, _) in &collected {
+    for (key, _, _) in &collected {
         *short_counts.entry(short_type_name(key)).or_default() += 1;
     }
 
     let mut stripped_counts: HashMap<String, usize> = HashMap::new();
-    for (key, _) in &collected {
-        let candidate =
-            disambiguated_type_name(key, module_name, &short_counts);
+    for (key, _, _) in &collected {
+        let candidate = disambiguate_name(
+            &short_type_name(key),
+            full_type_name(key),
+            module_name,
+            &short_counts,
+        );
         *stripped_counts.entry(candidate).or_default() += 1;
     }
 
     let mut types: Vec<TypeInfo> = collected
         .into_iter()
-        .map(|(key, def)| {
-            let candidate =
-                disambiguated_type_name(&key, module_name, &short_counts);
+        .map(|(key, _, part)| {
+            let candidate = disambiguate_name(
+                &short_type_name(&key),
+                full_type_name(&key),
+                module_name,
+                &short_counts,
+            );
             let display_name = if stripped_counts[&candidate] > 1 {
                 full_type_name(&key).to_string()
             } else {
                 candidate
             };
-            TypeInfo { key, display_name, anchor: String::new(), def }
+            TypeInfo { key, display_name, anchor: String::new(), part }
         })
         .collect();
 
@@ -127,8 +197,53 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
         .map(|info| (info.key.clone(), info.display_name.clone()))
         .collect();
 
+    // Assign short, unambiguous display names to collected flag sets.
+    let mut flag_short_counts: HashMap<String, usize> = HashMap::new();
+    for f in &collected_flags {
+        *flag_short_counts.entry(f.name.clone()).or_default() += 1;
+    }
+
+    let mut flag_stripped_counts: HashMap<String, usize> = HashMap::new();
+    for f in &collected_flags {
+        let candidate = disambiguate_name(
+            &f.name,
+            &f.type_name,
+            module_name,
+            &flag_short_counts,
+        );
+        *flag_stripped_counts.entry(candidate).or_default() += 1;
+    }
+
+    let mut flags: Vec<FlagSetInfo> = collected_flags
+        .into_iter()
+        .map(|mut f| {
+            let candidate = disambiguate_name(
+                &f.name,
+                &f.type_name,
+                module_name,
+                &flag_short_counts,
+            );
+            let display_name = if flag_stripped_counts[&candidate] > 1 {
+                f.type_name.clone()
+            } else {
+                candidate
+            };
+            f.values.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            FlagSetInfo {
+                type_name: f.type_name,
+                display_name,
+                anchor: String::new(),
+                scope: f.scope,
+                values: f.values,
+            }
+        })
+        .collect();
+
+    flags.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+
     // Reserve GitHub-Flavored Markdown heading slugs in exact output order so
-    // anchor links stay valid even if a type name matches a section title.
+    // anchor links stay valid even if a type or flag name matches a section
+    // title.
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
     alloc_slug(module_name, &mut slug_counts);
     if !root_partition.fields.is_empty() {
@@ -158,13 +273,12 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
                 (info.display_name.clone(), info.anchor.clone()),
             );
             // Reserve any sub-headings emitted inside this type section.
-            let part = partition_struct(&info.def, &info.display_name);
-            if !part.constants.is_empty() {
+            if !info.part.constants.is_empty() {
                 alloc_slug("Constants", &mut slug_counts);
             }
-            if !part.functions.is_empty() {
+            if !info.part.functions.is_empty() {
                 alloc_slug("Methods", &mut slug_counts);
-                for func_entry in &part.functions {
+                for func_entry in &info.part.functions {
                     for sig in &func_entry.func.signatures {
                         let heading = format_func_signature_plain(
                             &func_entry.name,
@@ -175,9 +289,21 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
                     }
                 }
             }
-            for enum_entry in &part.enums {
+            for enum_entry in &info.part.enums {
                 alloc_slug(&enum_entry.name, &mut slug_counts);
             }
+        }
+    }
+
+    let mut flag_lookup: HashMap<String, (String, String)> = HashMap::new();
+    if !flags.is_empty() {
+        alloc_slug("Flags", &mut slug_counts);
+        for info in &mut flags {
+            info.anchor = alloc_slug(&info.display_name, &mut slug_counts);
+            flag_lookup.insert(
+                info.type_name.clone(),
+                (info.display_name.clone(), info.anchor.clone()),
+            );
         }
     }
 
@@ -186,7 +312,12 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
 
     if !root_partition.fields.is_empty() {
         writeln!(out, "\n## Fields\n").unwrap();
-        write_fields_table(&mut out, &root_partition.fields, &type_lookup);
+        write_fields_table(
+            &mut out,
+            &root_partition.fields,
+            &type_lookup,
+            &flag_lookup,
+        );
     }
 
     if !root_partition.functions.is_empty() {
@@ -203,32 +334,48 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
         writeln!(out, "\n## Types").unwrap();
         for info in &types {
             writeln!(out, "\n### {}", info.display_name).unwrap();
-            let part = partition_struct(&info.def, &info.display_name);
 
-            if !part.fields.is_empty() {
+            if !info.part.fields.is_empty() {
                 writeln!(out).unwrap();
-                write_fields_table(&mut out, &part.fields, &type_lookup);
+                write_fields_table(
+                    &mut out,
+                    &info.part.fields,
+                    &type_lookup,
+                    &flag_lookup,
+                );
             }
 
-            if !part.constants.is_empty() {
+            if !info.part.constants.is_empty() {
                 writeln!(out, "\n#### Constants\n").unwrap();
-                write_constants_table(&mut out, &part.constants, &type_lookup);
+                write_constants_table(
+                    &mut out,
+                    &info.part.constants,
+                    &type_lookup,
+                );
             }
 
-            if !part.functions.is_empty() {
+            if !info.part.functions.is_empty() {
                 writeln!(out, "\n#### Methods").unwrap();
                 write_functions(
                     &mut out,
-                    &part.functions,
+                    &info.part.functions,
                     "#####",
                     &type_names,
                 );
             }
 
-            for enum_entry in &part.enums {
+            for enum_entry in &info.part.enums {
                 writeln!(out, "\n#### {}\n", enum_entry.name).unwrap();
                 write_enum_table(&mut out, &enum_entry.def);
             }
+        }
+    }
+
+    if !flags.is_empty() {
+        writeln!(out, "\n## Flags").unwrap();
+        for info in &flags {
+            writeln!(out, "\n### {}\n", info.display_name).unwrap();
+            write_flags_table(&mut out, module_name, info);
         }
     }
 
@@ -294,10 +441,21 @@ fn partition_struct(s: &Struct, prefix: &str) -> PartitionedStruct {
                 });
             }
             _ => {
+                let flags = field.flags().map(|f| OwnedFlags {
+                    type_name: f.type_name().to_string(),
+                    name: f.name().to_string(),
+                    is_inline: f.is_inline(),
+                    scope: f.scope().map(str::to_string),
+                    values: f
+                        .values()
+                        .map(|(n, v)| (n.to_string(), v))
+                        .collect(),
+                });
                 fields.push(FieldRow {
                     name: name.to_string(),
                     ty,
                     path,
+                    flags,
                     description: format_table_doc(&field),
                 });
             }
@@ -379,6 +537,20 @@ fn collect_namespace_enums(
     }
 }
 
+fn collect_partition_flags(
+    part: &PartitionedStruct,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<OwnedFlags>,
+) {
+    for row in &part.fields {
+        if let Some(ref flags) = row.flags
+            && seen.insert(flags.type_name.clone())
+        {
+            out.push(flags.clone());
+        }
+    }
+}
+
 fn enqueue_partition(
     part: &PartitionedStruct,
     seen: &mut HashSet<TypeKey>,
@@ -437,16 +609,15 @@ fn short_type_name(key: &TypeKey) -> String {
     full.rsplit('.').next().unwrap_or(full).to_string()
 }
 
-fn disambiguated_type_name(
-    key: &TypeKey,
+fn disambiguate_name(
+    short: &str,
+    full: &str,
     module_name: &str,
     short_counts: &HashMap<String, usize>,
 ) -> String {
-    let short = short_type_name(key);
-    if short_counts.get(&short).copied().unwrap_or(0) <= 1 {
-        return short;
+    if short_counts.get(short).copied().unwrap_or(0) <= 1 {
+        return short.to_string();
     }
-    let full = full_type_name(key);
     full.strip_prefix(module_name)
         .and_then(|rest| rest.strip_prefix('.'))
         .unwrap_or(full)
@@ -487,13 +658,63 @@ fn write_fields_table(
     out: &mut String,
     fields: &[FieldRow],
     type_lookup: &HashMap<TypeKey, (String, String)>,
+    flag_lookup: &HashMap<String, (String, String)>,
 ) {
     writeln!(out, "| Field | Type | Description |").unwrap();
     writeln!(out, "| --- | --- | --- |").unwrap();
     for row in fields {
-        let ty = format_type_markdown(&row.ty, &row.path, type_lookup);
+        let mut ty = format_type_markdown(&row.ty, &row.path, type_lookup);
+        if let Some(ref flags) = row.flags {
+            let (name, anchor) = &flag_lookup[&flags.type_name];
+            write!(ty, " (flags: [`{name}`](#{anchor}))").unwrap();
+        }
         writeln!(out, "| `{}` | {ty} | {} |", row.name, row.description)
             .unwrap();
+    }
+}
+
+fn write_flags_table(out: &mut String, module_name: &str, info: &FlagSetInfo) {
+    let prefix = match info.scope.as_deref() {
+        Some(scope) => format!("{module_name}.{scope}"),
+        None => module_name.to_string(),
+    };
+    if let Some((example, _)) = info.values.first() {
+        writeln!(
+            out,
+            "Bitmask constants exposed under `{prefix}` (e.g., `{prefix}.{example}`).\n"
+        )
+        .unwrap();
+    }
+
+    let width = hex_width(&info.values);
+    writeln!(out, "| Name | Value |").unwrap();
+    writeln!(out, "| --- | --- |").unwrap();
+    for (name, value) in &info.values {
+        let val = format_flag_hex(*value, width);
+        writeln!(out, "| `{name}` | `{val}` |").unwrap();
+    }
+}
+
+fn hex_width(values: &[(String, i64)]) -> usize {
+    let max = values
+        .iter()
+        .filter_map(|(_, v)| u64::try_from(*v).ok())
+        .max()
+        .unwrap_or(0);
+    match max {
+        0..=0xf => 1,
+        0x10..=0xff => 2,
+        0x100..=0xffff => 4,
+        0x1_0000..=0xffff_ffff => 8,
+        _ => 16,
+    }
+}
+
+fn format_flag_hex(value: i64, width: usize) -> String {
+    if value < 0 {
+        format!("-0x{:x}", value.unsigned_abs())
+    } else {
+        format!("0x{:0width$x}", value as u64)
     }
 }
 

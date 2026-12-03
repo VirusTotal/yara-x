@@ -299,7 +299,7 @@ message Macho {
   // Combined byte size of all load commands.
   optional uint32 sizeofcmds = 6;
   // Global bitwise flags characterizing the binary.
-  optional uint32 flags = 7 [(yara.field_options).fmt = "x"];
+  optional uint32 flags = 7 [(yara.field_options).fmt = "flags:FileFlag"];
   // Reserved padding element.
   optional uint32 reserved = 8;
 

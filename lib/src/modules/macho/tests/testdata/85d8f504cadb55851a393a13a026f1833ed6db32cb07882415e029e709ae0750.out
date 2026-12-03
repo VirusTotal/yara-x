@@ -4,7 +4,7 @@ cpusubtype: 0x80000002
 filetype: 2
 ncmds: 28
 sizeofcmds: 3696
-flags: 0x218085
+flags: 0x218085  # MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_WEAK_DEFINES | MH_BINDS_TO_WEAK | MH_PIE
 reserved: 0
 number_of_segments: 5
 dynamic_linker: "/usr/lib/dyld"

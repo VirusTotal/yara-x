@@ -4,7 +4,7 @@ cpusubtype: 0x3
 filetype: 2
 ncmds: 2
 sizeofcmds: 136
-flags: 0x1200000
+flags: 0x1200000  # MH_PIE | MH_NO_HEAP_EXECUTION
 number_of_segments: 1
 entry_point: 116
 segments:
