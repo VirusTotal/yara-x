@@ -304,6 +304,17 @@ fn string_operations() {
     condition_true!(r#""foo" matches /FOO/i"#);
     condition_false!(r#""foo" matches /bar/"#);
 
+    condition_true!(r#""ABC" matches /(?-i:ABC)/i"#);
+    condition_false!(r#""abc" matches /(?-i:ABC)/i"#);
+    condition_false!(r#""abc" matches /(?-i)ABC/i"#);
+    condition_true!(r#""Ab" matches /(?-i:A)B/i"#);
+    condition_false!(r#""ab" matches /(?-i:A)B/i"#);
+    condition_true!(r#""aB" matches /a(?-i:B)/i"#);
+    condition_false!(r#""ab" matches /a(?-i:B)/i"#);
+    condition_true!(r#""FOO" matches /(?i:foo)/"#);
+    condition_true!(r#""FOO123" matches /foo123/i"#);
+    condition_false!(r#""CAFÉ" matches /café/i"#);
+
     condition_true!(r#""xxfooxx" matches /foo/"#);
     condition_false!(r#""xxfooxx" matches /^foo/"#);
     condition_false!(r#""xxfooxx" matches /\Afoo/i"#);
@@ -2638,6 +2649,26 @@ fn regexp_nocase() {
     pattern_false!(r#"/abc[^d]/ nocase"#, b"abcd");
     pattern_false!(r#"/abc[^d]/ nocase"#, b"ABCD");
     pattern_match!(r#"/[*-_]+/ nocase"#, b"ABCDabcd1234", b"ABCDabcd1234");
+
+    // Case-insensitivity can be turned off inside the regexp with `(?-i:...)`.
+    pattern_match!(r#"/(?-i:ABC)/i"#, b"ABC", b"ABC");
+    pattern_false!(r#"/(?-i:ABC)/i"#, b"abc");
+    pattern_false!(r#"/(?-i:ABC)/ nocase"#, b"abc");
+    pattern_false!(r#"/(?-i)ABC/i"#, b"abc");
+    pattern_match!(r#"/(?-i:ABC)/i wide"#, b"A\0B\0C\0", b"A\0B\0C\0");
+    pattern_false!(r#"/(?-i:ABC)/i wide"#, b"a\0b\0c\0");
+    pattern_match!(r#"/(?-i:ABC|DEF)/i"#, b"DEF", b"DEF");
+    pattern_false!(r#"/(?-i:ABC|DEF)/i"#, b"def");
+    pattern_match!(r#"/x(?-i:ABC)/i"#, b"XABC", b"XABC");
+    pattern_false!(r#"/x(?-i:ABC)/i"#, b"xabc");
+    pattern_match!(
+        r#"/(?-i:ABCD).{0,300}efgh/is"#,
+        b"ABCD----EFGH",
+        b"ABCD----EFGH"
+    );
+    pattern_false!(r#"/(?-i:ABCD).{0,300}efgh/is"#, b"abcd----efgh");
+    pattern_false!(r#"/abcd.{0,300}(?-i:EFGH)/is"#, b"abcd----efgh");
+    pattern_false!(r#"/(?-i:ABCD).{0,300}(?-i:EFGH)/is"#, b"abcd----efgh");
 }
 
 #[test]

@@ -4,7 +4,7 @@ cpusubtype: 0x0
 filetype: 6
 ncmds: 107
 sizeofcmds: 11416
-flags: 0x2918085
+flags: 0x2918085  # MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_WEAK_DEFINES | MH_BINDS_TO_WEAK | MH_NO_REEXPORTED_DYLIBS | MH_HAS_TLV_DESCRIPTORS | MH_APP_EXTENSION_SAFE
 reserved: 0
 number_of_segments: 5
 symtab:

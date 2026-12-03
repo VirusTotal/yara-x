@@ -4,7 +4,7 @@ cpusubtype: 0x9
 filetype: 1
 ncmds: 4
 sizeofcmds: 652
-flags: 0x2000
+flags: 0x2000  # MH_SUBSECTIONS_VIA_SYMBOLS
 number_of_segments: 1
 symtab:
     symoff: 3540

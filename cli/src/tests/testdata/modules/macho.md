@@ -22,7 +22,7 @@ Parses Mach-O and universal (fat) binaries and exposes their headers, segments, 
 | `fat_magic` | `integer` | Magic constant identifying the file as a Fat binary. |
 | `file` | [`File`](#file)[] | Independent Mach-O binaries extracted from the universal Fat payload. |
 | `filetype` | `integer` | Categorization of the Mach-O executable. |
-| `flags` | `integer` | Global bitwise flags characterizing the binary. |
+| `flags` | `integer` (flags: [`FileFlag`](#fileflag)) | Global bitwise flags characterizing the binary. |
 | `imports` | `string[]` | Standard imported symbol strings. |
 | `linker_options` | `string[]` | Custom options passed directly to the linker. |
 | `magic` | `integer` | Magic identifier indicating the file architecture. |

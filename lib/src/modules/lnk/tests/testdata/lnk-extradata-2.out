@@ -4,7 +4,7 @@ creation_time: 1262799464
 access_time: 1262799464
 write_time: 1262627400
 file_size: 764928
-file_attributes: 32
+file_attributes: 0x20  # FILE_ATTRIBUTE_ARCHIVE
 icon_location: "C:\\Program Files\\PeaZip\\res\\icons\\peazip_new.icl"
 icon_index: 0
 show_command: NORMAL
