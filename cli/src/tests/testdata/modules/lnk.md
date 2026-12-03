@@ -12,7 +12,7 @@ Parses Windows Shortcut (LNK) files and exposes target paths, attributes, and sh
 | `creation_time` | `integer` | Time when the LNK file was created. |
 | `drive_serial_number` | `integer` | Drive serial number of the volume the link target is stored on. |
 | `drive_type` | [`DriveType`](#drivetype) | Type of drive the link is stored on. |
-| `file_attributes` | `integer` (flags: [`FileAttributes`](#fileattributes)) | Attributes of the link target file. |
+| `file_attributes` | `integer` | Attributes of the link target file. |
 | `file_size` | `integer` | Size of the target file in bytes. The target file is the file that this link references to. If the link target file is larger than 0xFFFFFFFF, this value specifies the least significant 32 bits of the link target file size. |
 | `icon_index` | `integer` | Index of the icon that is associated to the link, within an icon location. |
 | `icon_location` | `string` | Location where the icon associated to the link is found. This is usually an EXE or DLL file that contains the icon among its resources. The specific icon to be used is indicated by the `icon_index` field. |
@@ -55,29 +55,25 @@ Parses Windows Shortcut (LNK) files and exposes target paths, attributes, and sh
 | `machine_id` | `string` |  |
 | `version` | `integer` |  |
 
-## Flags
+## Constants
 
-### FileAttributes
-
-Bitmask constants exposed under `lnk` (e.g., `lnk.FILE_ATTRIBUTE_READONLY`).
-
-| Name | Value |
-| --- | --- |
-| `FILE_ATTRIBUTE_READONLY` | `0x0001` |
-| `FILE_ATTRIBUTE_HIDDEN` | `0x0002` |
-| `FILE_ATTRIBUTE_SYSTEM` | `0x0004` |
-| `RESERVED_1` | `0x0008` |
-| `FILE_ATTRIBUTE_DIRECTORY` | `0x0010` |
-| `FILE_ATTRIBUTE_ARCHIVE` | `0x0020` |
-| `RESERVED_2` | `0x0040` |
-| `FILE_ATTRIBUTE_NORMAL` | `0x0080` |
-| `FILE_ATTRIBUTE_TEMPORARY` | `0x0100` |
-| `FILE_ATTRIBUTE_SPARSE_FILE` | `0x0200` |
-| `FILE_ATTRIBUTE_REPARSE_POINT` | `0x0400` |
-| `FILE_ATTRIBUTE_COMPRESSED` | `0x0800` |
-| `FILE_ATTRIBUTE_OFFLINE` | `0x1000` |
-| `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` | `0x2000` |
-| `FILE_ATTRIBUTE_ENCRYPTED` | `0x4000` |
+| Name | Type | Value |
+| --- | --- | --- |
+| `FILE_ATTRIBUTE_ARCHIVE` | `integer` | `32` |
+| `FILE_ATTRIBUTE_COMPRESSED` | `integer` | `2048` |
+| `FILE_ATTRIBUTE_DIRECTORY` | `integer` | `16` |
+| `FILE_ATTRIBUTE_ENCRYPTED` | `integer` | `16384` |
+| `FILE_ATTRIBUTE_HIDDEN` | `integer` | `2` |
+| `FILE_ATTRIBUTE_NORMAL` | `integer` | `128` |
+| `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` | `integer` | `8192` |
+| `FILE_ATTRIBUTE_OFFLINE` | `integer` | `4096` |
+| `FILE_ATTRIBUTE_READONLY` | `integer` | `1` |
+| `FILE_ATTRIBUTE_REPARSE_POINT` | `integer` | `1024` |
+| `FILE_ATTRIBUTE_SPARSE_FILE` | `integer` | `512` |
+| `FILE_ATTRIBUTE_SYSTEM` | `integer` | `4` |
+| `FILE_ATTRIBUTE_TEMPORARY` | `integer` | `256` |
+| `RESERVED_1` | `integer` | `8` |
+| `RESERVED_2` | `integer` | `64` |
 
 ## Enums
 
