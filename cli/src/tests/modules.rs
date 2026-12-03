@@ -31,9 +31,38 @@ fn modules_list_goldenfile() {
         .stdout
         .clone();
 
-    let golden_path = Path::new("src/tests/testdata/modules/list.txt");
+    let stdout = String::from_utf8(output).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    let names: Vec<&str> = lines
+        .iter()
+        .map(|line| line.split_whitespace().next().unwrap_or(""))
+        .collect();
+    assert!(
+        names.windows(2).all(|w| w[0] < w[1]),
+        "expected module list to be strictly sorted: {names:?}"
+    );
+
+    // Optional modules (e.g. `magic` on Linux CI) may be compiled into `yr`
+    // even when this test binary is built with default features. Verify any
+    // optional module row is aligned and non-empty, then compare the default
+    // rows against the goldenfile.
+    let optional = ["magic", "msi", "olecf", "vba"];
+    let mut filtered = String::new();
+    for (line, name) in lines.iter().zip(&names) {
+        if optional.contains(name) {
+            assert!(
+                line.starts_with(&format!("{name:<7}  ")) && line.len() > 9,
+                "unexpected optional module line: `{line}`"
+            );
+            continue;
+        }
+        filtered.push_str(line);
+        filtered.push('\n');
+    }
+
+    let golden_path = Path::new("src/tests/testdata/modules/list.stdout");
     let mut golden_file = mint.new_goldenfile(golden_path).unwrap();
-    golden_file.write_all(&output).unwrap();
+    golden_file.write_all(filtered.as_bytes()).unwrap();
 }
 
 #[test]
