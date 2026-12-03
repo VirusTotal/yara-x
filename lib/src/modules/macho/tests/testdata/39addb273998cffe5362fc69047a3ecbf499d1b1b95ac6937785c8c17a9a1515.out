@@ -4,7 +4,7 @@ cpusubtype: 0x0
 filetype: 1
 ncmds: 5
 sizeofcmds: 1656
-flags: 0x2000
+flags: 0x2000  # MH_SUBSECTIONS_VIA_SYMBOLS
 reserved: 0
 number_of_segments: 1
 symtab:
