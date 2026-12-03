@@ -1558,8 +1558,9 @@ static file_descriptor_proto_data: &'static [u8] = b"\
     gnedHeaderData\"Q\n\x12AsymmetricKeyProof\x12\x1d\n\npublic_key\x18\x01\
     \x20\x01(\x0cR\tpublicKey\x12\x1c\n\tsignature\x18\x02\x20\x01(\x0cR\tsi\
     gnature\"#\n\nSignedData\x12\x15\n\x06crx_id\x18\x01\x20\x01(\x0cR\x05cr\
-    xIdB\x1e\xfa\x92\x19\x1a\n\x03crx\x12\x07crx.Crx\x1a\ncrx-moduleb\x06pro\
-    to2\
+    xIdBb\xfa\x92\x19^\n\x03crx\x12\x07crx.Crx\x1a\ncrx-module\"BParses\x20C\
+    hrome\x20Extension\x20(CRX)\x20packages\x20and\x20exposes\x20their\x20me\
+    tadata.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

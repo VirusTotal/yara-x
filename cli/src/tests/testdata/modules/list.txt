@@ -1,0 +1,15 @@
+console  Exports functions for logging messages during rule condition evaluation.
+crx      Parses Chrome Extension (CRX) packages and exposes their metadata.
+cuckoo   Provides functions for matching against Cuckoo Sandbox behavior reports.
+dex      Parses Dalvik Executable (DEX) files and exposes their headers, classes, methods, and strings.
+dotnet   Parses .NET assemblies and exposes their metadata, streams, types, and resources.
+elf      Parses ELF binaries and exposes their headers, sections, segments, symbols, and dynamic entries.
+hash     Provides functions for computing MD5, SHA-1, SHA-256, CRC32, and checksum32 digests.
+lnk      Parses Windows Shortcut (LNK) files and exposes target paths, attributes, and shell items.
+macho    Parses Mach-O and universal (fat) binaries and exposes their headers, segments, sections, and symbols.
+math     Provides mathematical and statistical functions such as entropy, mean, and deviation.
+pe       Parses Windows Portable Executable (PE) files and exposes headers, sections, imports, exports, resources, and signatures.
+string   Provides string utility functions such as length checks and integer conversion.
+time     Provides time utility functions such as retrieving the current Unix epoch timestamp.
+vt       Provides VirusTotal-specific context and metadata for files, URLs, IP addresses, and domains.
+zip      Parses ZIP archives and exposes their entry metadata.

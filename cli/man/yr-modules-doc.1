@@ -1,21 +1,21 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH YR-DOC 1 "" YARA-X "User Commands"
+.TH YR-MODULES-DOC 1 "" YARA-X "User Commands"
 .SH NAME
-yr\-doc \- Print Markdown documentation for a YARA module
+yr\-modules\-doc \- Print Markdown documentation for a YARA module
 .SH SYNOPSIS
-\fByr doc\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIMODULE\fR>
+\fByr modules doc\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIMODULE\fR>
 .SH DESCRIPTION
 Print Markdown documentation for a YARA module
 .PP
-Inspects the given module\*(Aqs fields, nested types, constants, enums, and
+Inspects the given module\*(Aqs fields, nested types, flags, constants, enums, and
 exported functions and prints a Markdown reference document to stdout.
 .PP
 Examples:
 .PP
 .nf
-yr doc pe
-yr doc hash > hash.md
+yr modules doc pe
+yr modules doc hash > hash.md
 .fi
 .SH OPTIONS
 .TP
@@ -25,4 +25,4 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 <\fIMODULE\fR>
 Module name
 .SH "SEE ALSO"
-\fByr\fR(1)
+\fByr\-modules\fR(1), \fByr\fR(1)

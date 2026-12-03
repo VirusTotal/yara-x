@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name : "cuckoo"
   root_message: "cuckoo.Cuckoo"
   cargo_feature: "cuckoo-module"
+  description: "Provides functions for matching against Cuckoo Sandbox behavior reports."
 };
 
 message Cuckoo {

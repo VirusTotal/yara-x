@@ -1,5 +1,7 @@
 # hash
 
+Provides functions for computing MD5, SHA-1, SHA-256, CRC32, and checksum32 digests.
+
 ## Functions
 
 ### `checksum32(offset: integer, size: integer) -> integer`

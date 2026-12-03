@@ -1,5 +1,7 @@
 # pe
 
+Parses Windows Portable Executable (PE) files and exposes headers, sections, imports, exports, resources, and signatures.
+
 ## Fields
 
 | Field | Type | Description |

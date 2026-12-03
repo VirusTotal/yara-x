@@ -10,14 +10,62 @@ use yara_x::mods::{module_definition, module_names};
 
 use crate::help;
 
-pub fn doc() -> Command {
+pub fn modules() -> Command {
+    super::command("modules")
+        .about("Inspect available YARA modules")
+        .arg_required_else_help(true)
+        .subcommand_required(true)
+        .subcommand(modules_list())
+        .subcommand(modules_doc())
+}
+
+fn modules_list() -> Command {
+    super::command("list")
+        .about("List available YARA modules")
+        .long_about(help::MODULES_LIST_LONG_HELP)
+}
+
+fn modules_doc() -> Command {
     super::command("doc")
         .about("Print Markdown documentation for a YARA module")
-        .long_about(help::DOC_LONG_HELP)
+        .long_about(help::MODULES_DOC_LONG_HELP)
         .arg(arg!(<MODULE>).help("Module name"))
 }
 
-pub fn exec_doc(args: &ArgMatches) -> anyhow::Result<()> {
+pub fn exec_modules(args: &ArgMatches) -> anyhow::Result<()> {
+    match args.subcommand() {
+        Some(("list", _)) => exec_modules_list(),
+        Some(("doc", args)) => exec_modules_doc(args),
+        _ => unreachable!(),
+    }
+}
+
+fn exec_modules_list() -> anyhow::Result<()> {
+    let entries: Vec<(&str, Option<String>)> = module_names()
+        .map(|name| {
+            let desc = module_definition(name).and_then(|module| {
+                let doc = module.doc()?;
+                let collapsed =
+                    doc.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!collapsed.is_empty()).then_some(collapsed)
+            });
+            (name, desc)
+        })
+        .collect();
+
+    let width = entries.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+
+    for (name, desc) in entries {
+        match desc {
+            Some(desc) => println!("{name:<width$}  {desc}"),
+            None => println!("{name}"),
+        }
+    }
+
+    Ok(())
+}
+
+fn exec_modules_doc(args: &ArgMatches) -> anyhow::Result<()> {
     let name = args.get_one::<String>("MODULE").unwrap();
     let Some(module) = module_definition(name) else {
         let available = module_names().collect::<Vec<_>>().join(", ");
@@ -469,6 +517,13 @@ fn render_module_doc(module_name: &str, root: &Struct) -> String {
 
     let mut out = String::new();
     writeln!(out, "# {module_name}").unwrap();
+
+    if let Some(doc) = root.doc() {
+        let cleaned = clean_block_doc(doc);
+        if !cleaned.is_empty() {
+            writeln!(out, "\n{cleaned}").unwrap();
+        }
+    }
 
     if !root_partition.fields.is_empty() {
         writeln!(out, "\n## Fields\n").unwrap();

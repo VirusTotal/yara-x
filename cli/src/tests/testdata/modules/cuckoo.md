@@ -1,5 +1,7 @@
 # cuckoo
 
+Provides functions for matching against Cuckoo Sandbox behavior reports.
+
 ## Functions
 
 ### `filesystem.file_access(regexp_id: regexp) -> integer`

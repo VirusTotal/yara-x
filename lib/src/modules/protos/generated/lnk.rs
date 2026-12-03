@@ -2477,8 +2477,9 @@ static file_descriptor_proto_data: &'static [u8] = b"\
     Y\x100\x12\x14\n\x10NETWORK_LOCATION\x10@\x12\x15\n\x11COMPRESSED_FOLDER\
     \x10R\x12\x07\n\x03URI\x10a\x12\x11\n\rCONTROL_PANEL\x10q\x12\x0c\n\x08P\
     RINTERS\x10r\x12\x18\n\x14COMMON_PLACES_FOLDER\x10s\x12\x16\n\x12USERS_F\
-    ILES_FOLDER\x10tB\x1e\xfa\x92\x19\x1a\n\x03lnk\x12\x07lnk.Lnk\x1a\nlnk-m\
-    oduleb\x06proto2\
+    ILES_FOLDER\x10tBz\xfa\x92\x19v\n\x03lnk\x12\x07lnk.Lnk\x1a\nlnk-module\
+    \"ZParses\x20Windows\x20Shortcut\x20(LNK)\x20files\x20and\x20exposes\x20\
+    target\x20paths,\x20attributes,\x20and\x20shell\x20items.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

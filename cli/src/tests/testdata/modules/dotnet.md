@@ -1,5 +1,7 @@
 # dotnet
 
+Parses .NET assemblies and exposes their metadata, streams, types, and resources.
+
 ## Fields
 
 | Field | Type | Description |

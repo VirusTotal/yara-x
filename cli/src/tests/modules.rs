@@ -21,7 +21,23 @@ fn gfm_slug(heading: &str) -> String {
 }
 
 #[test]
-fn doc_goldenfiles() {
+fn modules_list_goldenfile() {
+    let mut mint = goldenfile::Mint::new(".");
+    let output = Command::new(cargo_bin!("yr"))
+        .args(["modules", "list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let golden_path = Path::new("src/tests/testdata/modules/list.txt");
+    let mut golden_file = mint.new_goldenfile(golden_path).unwrap();
+    golden_file.write_all(&output).unwrap();
+}
+
+#[test]
+fn modules_doc_goldenfiles() {
     // Representative modules covering fields, nested/shared types, constants,
     // bitmask flags (including shared flag sets and explicit enum values),
     // non-inline enums, overloaded functions, namespace-flattened functions,
@@ -32,29 +48,27 @@ fn doc_goldenfiles() {
 
     for module in modules {
         let output = Command::new(cargo_bin!("yr"))
-            .arg("doc")
-            .arg(module)
+            .args(["modules", "doc", module])
             .assert()
             .success()
             .get_output()
             .stdout
             .clone();
 
-        let golden_path =
-            Path::new("src/tests/testdata/doc").join(format!("{module}.md"));
+        let golden_path = Path::new("src/tests/testdata/modules")
+            .join(format!("{module}.md"));
         let mut golden_file = mint.new_goldenfile(golden_path).unwrap();
         golden_file.write_all(&output).unwrap();
     }
 }
 
 #[test]
-fn doc_all_modules_valid_anchors() {
+fn modules_doc_all_modules_valid_anchors() {
     let link_re = Regex::new(r"\]\(#([^)]+)\)").unwrap();
 
     for module in yara_x::mods::module_names() {
         let output = Command::new(cargo_bin!("yr"))
-            .arg("doc")
-            .arg(module)
+            .args(["modules", "doc", module])
             .assert()
             .success()
             .get_output()
@@ -95,10 +109,9 @@ fn doc_all_modules_valid_anchors() {
 }
 
 #[test]
-fn doc_unknown_module() {
+fn modules_doc_unknown_module() {
     Command::new(cargo_bin!("yr"))
-        .arg("doc")
-        .arg("nonexistent")
+        .args(["modules", "doc", "nonexistent"])
         .assert()
         .failure()
         .code(1)

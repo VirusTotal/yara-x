@@ -249,6 +249,17 @@ pub(crate) fn module_by_name(
     registered_modules().find(|m| m.name() == name)
 }
 
+/// Returns the description declared in `yara.module_options` for `module`, if
+/// any.
+fn module_description(module: &dyn RegisteredModule) -> Option<String> {
+    let descriptor = module.root_descriptor();
+    let file_descriptor = descriptor.file_descriptor();
+    protos::yara::exts::module_options
+        .get(&file_descriptor.proto().options)
+        .and_then(|opts| opts.description)
+        .filter(|desc| !desc.trim().is_empty())
+}
+
 pub mod mods {
     /*! Utility functions and structures that allow invoking YARA modules directly.
 
@@ -470,8 +481,12 @@ pub mod mods {
     /// Returns the definition of the module with the given name.
     pub fn module_definition(name: &str) -> Option<reflect::Struct> {
         use std::rc::Rc;
-        super::module_by_name(name)
-            .map(|m| reflect::Struct::new(Rc::<crate::types::Struct>::from(m)))
+        super::module_by_name(name).map(|m| {
+            reflect::Struct::with_doc(
+                Rc::<crate::types::Struct>::from(m),
+                super::module_description(m),
+            )
+        })
     }
 
     /// Everything needed to implement your own YARA-X modules.
@@ -526,11 +541,25 @@ pub mod mods {
         #[derive(Clone, Debug, PartialEq)]
         pub struct Struct {
             inner: Rc<types::Struct>,
+            doc: Option<String>,
         }
 
         impl Struct {
             pub(super) fn new(inner: Rc<types::Struct>) -> Self {
-                Self { inner }
+                Self { inner, doc: None }
+            }
+
+            pub(super) fn with_doc(
+                inner: Rc<types::Struct>,
+                doc: Option<String>,
+            ) -> Self {
+                Self { inner, doc }
+            }
+
+            /// Returns the documentation for this structure or module, if
+            /// available.
+            pub fn doc(&self) -> Option<&str> {
+                self.doc.as_deref()
             }
 
             /// Returns the fully-qualified type name of this structure, if it

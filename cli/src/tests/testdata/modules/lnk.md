@@ -1,5 +1,7 @@
 # lnk
 
+Parses Windows Shortcut (LNK) files and exposes target paths, attributes, and shell items.
+
 ## Fields
 
 | Field | Type | Description |

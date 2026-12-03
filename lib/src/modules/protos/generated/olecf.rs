@@ -520,8 +520,10 @@ static file_descriptor_proto_data: &'static [u8] = b"\
     me\x18\x01\x20\x02(\tR\x04name\x12%\n\x04type\x18\x02\x20\x02(\x0e2\x11.\
     olecf.StreamTypeR\x04type\x12\x12\n\x04size\x18\x03\x20\x02(\x03R\x04siz\
     e*<\n\nStreamType\x12\x0b\n\x07UNKNOWN\x10\0\x12\x0b\n\x07STORAGE\x10\
-    \x01\x12\n\n\x06STREAM\x10\x02\x12\x08\n\x04ROOT\x10\x05B&\xfa\x92\x19\"\
-    \n\x05olecf\x12\x0bolecf.Olecf\x1a\x0colecf-moduleb\x06proto2\
+    \x01\x12\n\n\x06STREAM\x10\x02\x12\x08\n\x04ROOT\x10\x05Bm\xfa\x92\x19i\
+    \n\x05olecf\x12\x0bolecf.Olecf\x1a\x0colecf-module\"EParses\x20OLE\x20Co\
+    mpound\x20File\x20(CFBF)\x20containers\x20and\x20exposes\x20their\x20str\
+    eams.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

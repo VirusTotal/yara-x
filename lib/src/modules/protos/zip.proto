@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name : "zip"
   root_message: "zip.Zip"
   cargo_feature: "zip-module"
+  description: "Parses ZIP archives and exposes their entry metadata."
 };
 
 enum Compression {

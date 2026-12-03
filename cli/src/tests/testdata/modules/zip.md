@@ -1,5 +1,7 @@
 # zip
 
+Parses ZIP archives and exposes their entry metadata.
+
 ## Fields
 
 | Field | Type | Description |

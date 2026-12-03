@@ -128,9 +128,10 @@ impl ::protobuf::reflect::ProtobufValue for Console {
 }
 
 static file_descriptor_proto_data: &'static [u8] = b"\
-    \n\rconsole.proto\x12\x07console\x1a\nyara.proto\"\t\n\x07ConsoleB.\xfa\
-    \x92\x19*\n\x07console\x12\x0fconsole.Console\x1a\x0econsole-moduleb\x06\
-    proto2\
+    \n\rconsole.proto\x12\x07console\x1a\nyara.proto\"\t\n\x07ConsoleBx\xfa\
+    \x92\x19t\n\x07console\x12\x0fconsole.Console\x1a\x0econsole-module\"HEx\
+    ports\x20functions\x20for\x20logging\x20messages\x20during\x20rule\x20co\
+    ndition\x20evaluation.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

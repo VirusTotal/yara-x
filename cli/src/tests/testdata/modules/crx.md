@@ -1,5 +1,7 @@
 # crx
 
+Parses Chrome Extension (CRX) packages and exposes their metadata.
+
 ## Fields
 
 | Field | Type | Description |

@@ -1,5 +1,7 @@
 # macho
 
+Parses Mach-O and universal (fat) binaries and exposes their headers, segments, sections, and symbols.
+
 ## Fields
 
 | Field | Type | Description |
