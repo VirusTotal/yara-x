@@ -381,3 +381,16 @@ fn source_too_large_error() {
     assert!(ast.errors().is_empty());
     assert_eq!(ast.rules().count(), 1);
 }
+
+#[test]
+fn recover_until_consumes_fuel() {
+    let mut source = String::from("rule a { condition: 1 ");
+    source.push_str(&"foo ".repeat(500));
+    source.push('}');
+
+    let mut parser = Parser::new(source.as_bytes());
+    parser.parser.fuel = 100;
+    let _: Vec<_> = (&mut parser).collect();
+
+    assert_eq!(parser.parser.fuel, 0);
+}

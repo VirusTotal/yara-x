@@ -27,7 +27,6 @@ Token { kind: R_BRACE, span: Span(48..49) }
 End { kind: RULE_DECL, span: Span(0..49) }
 Error { message: "expecting `=`, found `:`", span: Span(44..45) }
 Error { message: "expecting expression or identifier, found `}`", span: Span(48..49) }
-Error { message: "expecting `)`, found end of file", span: Span(132..132) }
 Token { kind: NEWLINE, span: Span(49..50) }
 Token { kind: NEWLINE, span: Span(50..51) }
 Begin { kind: RULE_DECL, span: Span(51..97) }

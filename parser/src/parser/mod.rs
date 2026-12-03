@@ -505,9 +505,24 @@ impl<'src> ParserImpl<'src> {
     /// `recovery_set`.
     ///
     /// If the parser is in [`State::Failure`], it will go back to [`State::OK`].
-    /// Any token that is not in `recovery_set` will be consumed in put into an
+    /// Any token that is not in `recovery_set` will be consumed and put into an
     /// `ERROR` node, regardless of the initial parser state.
     fn recover(&mut self, recovery_set: &'static TokenSet) -> &mut Self {
+        self.recover_until(recovery_set, &TokenSet(&[]))
+    }
+
+    /// Like [`ParserImpl::recover`], but also stops discarding tokens when it
+    /// encounters a token in `stop_set`.
+    ///
+    /// Tokens in `stop_set` are neither consumed nor reported as expected;
+    /// they only bound how far recovery can scan (for example, stopping at `}`
+    /// when recovering inside a `for` or `with` body so recovery does not
+    /// cross into subsequent rules).
+    fn recover_until(
+        &mut self,
+        recovery_set: &'static TokenSet,
+        stop_set: &'static TokenSet,
+    ) -> &mut Self {
         // If parser is out-of-fuel there's nothing to recover from.
         if matches!(self.state, State::OutOfFuel) {
             return self;
@@ -534,6 +549,7 @@ impl<'src> ParserImpl<'src> {
         let token_span = token.span();
         let token_id = token.id();
         let token_in_recovery_set = recovery_set.contains(token).is_some();
+        let token_in_stop_set = stop_set.contains(token).is_some();
 
         // If no previous error exists, create an error that tells that we are
         // expecting any of the tokens in the recovery set.
@@ -550,18 +566,32 @@ impl<'src> ParserImpl<'src> {
             self.handle_errors();
         }
 
-        // Consume any token that is not in the recovery set.
-        if !token_in_recovery_set {
+        // Consume any token that is not in the recovery set, without going
+        // past a token that is in the stop set.
+        if !token_in_recovery_set && !token_in_stop_set {
             self.trivia();
             self.begin(ERROR);
-            self.bump();
+            if !matches!(self.state, State::OutOfFuel) {
+                self.bump();
 
-            while let Some(token) = self.peek_non_trivia() {
-                if recovery_set.contains(token).is_some() {
-                    break;
-                } else {
+                while let Some(token) = self.peek_non_trivia() {
+                    if recovery_set.contains(token).is_some()
+                        || stop_set.contains(token).is_some()
+                    {
+                        break;
+                    }
+                    let start_idx = self.tokens.current_token_index();
                     self.trivia();
                     self.bump();
+                    let consumed =
+                        self.tokens.current_token_index() - start_idx;
+                    if let Some(fuel) = self.fuel.checked_sub(consumed) {
+                        self.fuel = fuel;
+                    } else {
+                        self.fuel = 0;
+                        self.state = State::OutOfFuel;
+                        break;
+                    }
                 }
             }
 
@@ -1748,7 +1778,14 @@ impl ParserImpl<'_> {
             .end_alt()
             .expect(t!(COLON))
             .expect(t!(L_PAREN))
-            .then(|p| p.boolean_expr().recover(t!(R_PAREN)))
+            .then(|p| {
+                p.boolean_expr().recover_until(
+                    t!(R_PAREN),
+                    // Don't look for the closing parenthesis past the } that
+                    // closes.
+                    t!(R_BRACE),
+                )
+            })
             .expect(t!(R_PAREN))
             .end()
     }
@@ -1806,7 +1843,14 @@ impl ParserImpl<'_> {
             .then(Self::with_declarations)
             .expect(t!(COLON))
             .expect(t!(L_PAREN))
-            .then(|p| p.boolean_expr().recover(t!(R_PAREN)))
+            .then(|p| {
+                p.boolean_expr().recover_until(
+                    t!(R_PAREN),
+                    // Don't look for the closing parenthesis past the } that
+                    // closes.
+                    t!(R_BRACE),
+                )
+            })
             .expect(t!(R_PAREN))
             .end()
     }
@@ -1821,7 +1865,7 @@ impl ParserImpl<'_> {
             .then(Self::with_declaration)
             .zero_or_more(|p| p.expect(t!(COMMA)).with_declaration())
             .end()
-            .recover(t!(COLON | L_PAREN))
+            .recover_until(t!(COLON | L_PAREN), t!(R_BRACE))
     }
 
     /// Parses a `with` declaration.
