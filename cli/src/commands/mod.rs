@@ -6,6 +6,7 @@ mod deps;
 mod dump;
 mod fix;
 mod fmt;
+mod modules;
 mod scan;
 
 pub use check::*;
@@ -17,6 +18,7 @@ pub use deps::*;
 pub use dump::*;
 pub use fix::*;
 pub use fmt::*;
+pub use modules::*;
 pub use scan::*;
 
 use std::borrow::Cow;
@@ -73,6 +75,7 @@ pub fn cli() -> Command {
             #[cfg(feature = "debug-cmd")]
             commands::debug(),
             commands::dump(),
+            commands::modules(),
             commands::fmt(),
             commands::fix(),
             commands::completion(),

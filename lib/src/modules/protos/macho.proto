@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name : "macho"
   root_message: "macho.Macho"
   cargo_feature: "macho-module"
+  description: "Parses Mach-O and universal (fat) binaries and exposes their headers, segments, sections, and symbols."
 };
 
 message MinVersion {

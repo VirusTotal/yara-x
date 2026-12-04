@@ -8,6 +8,7 @@ option (yara.module_options) = {
   name : "dotnet"
   root_message: "dotnet.Dotnet"
   cargo_feature: "dotnet-module"
+  description: "Parses .NET assemblies and exposes their metadata, streams, types, and resources."
 };
 
 message Dotnet {

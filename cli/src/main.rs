@@ -87,6 +87,7 @@ fn main() -> anyhow::Result<()> {
         Some(("fmt", args)) => commands::exec_fmt(args, &config),
         Some(("scan", args)) => commands::exec_scan(args, &config),
         Some(("dump", args)) => commands::exec_dump(args),
+        Some(("modules", args)) => commands::exec_modules(args),
         Some(("compile", args)) => commands::exec_compile(args, &config),
         Some(("completion", args)) => commands::exec_completion(args),
         Some(("deps", args)) => commands::exec_deps(args),

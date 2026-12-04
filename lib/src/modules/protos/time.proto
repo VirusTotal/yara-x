@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name : "time"
   root_message: "time.Time"
   cargo_feature: "time-module"
+  description: "Provides time utility functions such as retrieving the current Unix epoch timestamp."
 };
 
 message Time {

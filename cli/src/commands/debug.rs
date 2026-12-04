@@ -86,7 +86,7 @@ pub fn wasm() -> Command {
         )
 }
 
-pub fn modules() -> Command {
+fn modules() -> Command {
     super::command("modules").about("List available modules")
 }
 

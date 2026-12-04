@@ -187,8 +187,10 @@ impl ::protobuf::reflect::ProtobufValue for Msi {
 static file_descriptor_proto_data: &'static [u8] = b"\
     \n\tmsi.proto\x12\x03msi\x1a\nyara.proto\x1a\x08pe.proto\"Q\n\x03Msi\x12\
     \x1b\n\tis_signed\x18\x01\x20\x01(\x08R\x08isSigned\x12-\n\nsignatures\
-    \x18\x02\x20\x03(\x0b2\r.pe.SignatureR\nsignaturesB\x1e\xfa\x92\x19\x1a\
-    \n\x03msi\x12\x07msi.Msi\x1a\nmsi-moduleb\x06proto2\
+    \x18\x02\x20\x03(\x0b2\r.pe.SignatureR\nsignaturesBt\xfa\x92\x19p\n\x03m\
+    si\x12\x07msi.Msi\x1a\nmsi-module\"TParses\x20Microsoft\x20Windows\x20In\
+    staller\x20(MSI)\x20files\x20and\x20exposes\x20their\x20digital\x20signa\
+    tures.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

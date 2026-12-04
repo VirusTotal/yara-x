@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name : "string"
   root_message: "string.String"
   cargo_feature: "string-module"
+  description: "Provides string utility functions such as length checks and integer conversion."
 };
 
 message String {
