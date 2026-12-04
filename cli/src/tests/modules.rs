@@ -66,7 +66,7 @@ fn modules_list_goldenfile() {
 }
 
 #[test]
-fn modules_doc_goldenfiles() {
+fn modules_documentation_goldenfiles() {
     // Representative modules covering fields, nested/shared types, constants,
     // bitmask flags (including shared flag sets and explicit enum values),
     // non-inline enums, overloaded functions, namespace-flattened functions,
@@ -77,7 +77,7 @@ fn modules_doc_goldenfiles() {
 
     for module in modules {
         let output = Command::new(cargo_bin!("yr"))
-            .args(["modules", "doc", module])
+            .args(["modules", "documentation", module])
             .assert()
             .success()
             .get_output()
@@ -92,12 +92,33 @@ fn modules_doc_goldenfiles() {
 }
 
 #[test]
-fn modules_doc_all_modules_valid_anchors() {
+fn modules_documentation_doc_alias() {
+    let full = Command::new(cargo_bin!("yr"))
+        .args(["modules", "documentation", "hash"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let alias = Command::new(cargo_bin!("yr"))
+        .args(["modules", "doc", "hash"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    assert_eq!(alias, full);
+}
+
+#[test]
+fn modules_documentation_all_modules_valid_anchors() {
     let link_re = Regex::new(r"\]\(#([^)]+)\)").unwrap();
 
     for module in yara_x::mods::module_names() {
         let output = Command::new(cargo_bin!("yr"))
-            .args(["modules", "doc", module])
+            .args(["modules", "documentation", module])
             .assert()
             .success()
             .get_output()
@@ -138,9 +159,9 @@ fn modules_doc_all_modules_valid_anchors() {
 }
 
 #[test]
-fn modules_doc_unknown_module() {
+fn modules_documentation_unknown_module() {
     Command::new(cargo_bin!("yr"))
-        .args(["modules", "doc", "nonexistent"])
+        .args(["modules", "documentation", "nonexistent"])
         .assert()
         .failure()
         .code(1)

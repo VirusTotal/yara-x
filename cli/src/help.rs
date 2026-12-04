@@ -55,15 +55,15 @@ Examples:
 
 yr modules list"#;
 
-pub const MODULES_DOC_LONG_HELP: &str = r#"Print Markdown documentation for a YARA module
+pub const MODULES_DOCUMENTATION_LONG_HELP: &str = r#"Print Markdown documentation for a YARA module
 
 Inspects the given module's fields, nested types, flags, constants, enums, and
 exported functions and prints a Markdown reference document to stdout.
 
 Examples:
 
-yr modules doc pe
-yr modules doc hash > hash.md"#;
+yr modules documentation pe
+yr modules documentation hash > hash.md"#;
 
 pub const DUMP_LONG_HELP: &str = r#"Show the data produced by YARA modules for a file
 

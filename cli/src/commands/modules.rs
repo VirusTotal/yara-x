@@ -16,7 +16,7 @@ pub fn modules() -> Command {
         .arg_required_else_help(true)
         .subcommand_required(true)
         .subcommand(modules_list())
-        .subcommand(modules_doc())
+        .subcommand(modules_documentation())
 }
 
 fn modules_list() -> Command {
@@ -25,17 +25,18 @@ fn modules_list() -> Command {
         .long_about(help::MODULES_LIST_LONG_HELP)
 }
 
-fn modules_doc() -> Command {
-    super::command("doc")
+fn modules_documentation() -> Command {
+    super::command("documentation")
+        .visible_alias("doc")
         .about("Print Markdown documentation for a YARA module")
-        .long_about(help::MODULES_DOC_LONG_HELP)
+        .long_about(help::MODULES_DOCUMENTATION_LONG_HELP)
         .arg(arg!(<MODULE>).help("Module name"))
 }
 
 pub fn exec_modules(args: &ArgMatches) -> anyhow::Result<()> {
     match args.subcommand() {
         Some(("list", _)) => exec_modules_list(),
-        Some(("doc", args)) => exec_modules_doc(args),
+        Some(("documentation", args)) => exec_modules_documentation(args),
         _ => unreachable!(),
     }
 }
@@ -65,7 +66,7 @@ fn exec_modules_list() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn exec_modules_doc(args: &ArgMatches) -> anyhow::Result<()> {
+fn exec_modules_documentation(args: &ArgMatches) -> anyhow::Result<()> {
     let name = args.get_one::<String>("MODULE").unwrap();
     let Some(module) = module_definition(name) else {
         let available = module_names().collect::<Vec<_>>().join(", ");
