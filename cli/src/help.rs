@@ -168,7 +168,8 @@ pub const MAX_MATCHES_PER_PATTERN_LONG_HELP: &str = r#"Maximum number of matches
 When some pattern reaches the maximum number of occurrences it won't produce
 more matches. This can affect rules that rely on the number of occurrences of
 some pattern. For instance, the expression `#a > 100` will be false if this 
-limit is set to 100 or less."#;
+limit is set to 100 or less. When this happens, a warning is printed for each
+rule that has a pattern that reached the limit. The default limit is 1000000."#;
 
 pub const MODULE_DATA_LONG_HELP: &str = r#"Pass FILE's content as extra data to MODULE
 

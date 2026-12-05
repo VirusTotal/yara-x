@@ -1452,3 +1452,48 @@ fn symlinked_rules_in_directory_are_compiled() {
         .stdout(predicate::str::contains("marker sample.txt"))
         .stderr("");
 }
+
+#[test]
+fn max_matches_per_pattern_warning() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    rules_file
+        .write_str(
+            r#"
+            rule count {
+              strings:
+                $a = "foo"
+              condition:
+                #a == 3
+            }
+            "#,
+        )
+        .unwrap();
+
+    let data_file = temp_dir.child("data");
+    data_file.write_str("foofoofoo").unwrap();
+
+    // Without reaching the limit, the rule matches and there's no warning.
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg(rules_file.path())
+        .arg(data_file.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("count "))
+        .stderr(predicate::str::contains("maximum number of matches").not());
+
+    // With a limit of 2, `$a` reaches it, the rule doesn't match, and
+    // there's a warning about it.
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--max-matches-per-pattern=2")
+        .arg(rules_file.path())
+        .arg(data_file.path())
+        .assert()
+        .success()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "rule \"default:count\": pattern $a reached the maximum number of matches, results for this rule may be incorrect (see --max-matches-per-pattern)",
+        ));
+}
