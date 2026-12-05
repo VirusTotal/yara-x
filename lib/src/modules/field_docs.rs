@@ -369,7 +369,15 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
     ("msi.Msi", 1, "True if the file is an MSI file and contains a digital signature."),
     ("msi.Msi", 2, "Digital signatures present in the MSI file."),
     ("olecf.Olecf", 1, "True if file is an OLE CF file."),
-    ("olecf.Olecf", 2, "Streams contained in the OLE CF file."),
+    ("olecf.Olecf", 2, "Entries found in the directory of the OLE CF file, in directory order.
+ Includes the root entry, storages and streams."),
+    ("olecf.Stream", 1, "Name of the entry (e.g. \"WordDocument\"). This is the name of the entry
+ itself, not its full path inside the file. A leading control character
+ is removed from the name (e.g. U+0005 at the start of the name of the
+ SummaryInformation stream)."),
+    ("olecf.Stream", 2, "Type of the entry."),
+    ("olecf.Stream", 3, "Size of the entry in bytes, as declared in the directory. For the root
+ entry, this is the size of the mini stream."),
     ("pe.Certificate", 1, "Issuer of this individual certificate."),
     ("pe.Certificate", 2, "Intended subject of this certificate."),
     ("pe.Certificate", 3, "Thumbprint identifying the certificate."),
@@ -536,6 +544,23 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
  are enabled while compiling the YARA rules."),
     #[cfg(feature = "test_proto2-module")]
     ("test_proto2.TestProto2", 502, "The metadata received by the module is copied into this field."),
-    ("vba.Vba", 1, "True if VBA macros are present"),
-    ("vba.Vba", 2, "VBA macro modules found"),
+    ("vba.Vba", 1, "True if a VBA project was found and its `dir` stream could be parsed.
+ The project is searched for in OLE CF files (e.g. .doc, .xls) and in
+ OOXML files (e.g. .docm, .xlsm), where it is stored in vbaProject.bin."),
+    ("vba.Vba", 2, "Modules whose source code could be extracted. A module whose code can't
+ be found or decompressed is not listed."),
+    ("vba.Vba", 5, "Metadata of the VBA project. Not set when `has_macros` is false."),
+    ("vba.Vba.Module", 1, "Name of the module (e.g. \"ThisDocument\" or \"Module1\")."),
+    ("vba.Vba.Module", 2, "Type of the module. Class, document and designer modules are all
+ reported as MODULE_TYPE_CLASS."),
+    ("vba.Vba.Module", 3, "Decompressed source code of the module, decoded with the code page of
+ the project. It includes the `Attribute` lines added by the VBA editor."),
+    ("vba.Vba.ProjectInfo", 1, "Name of the VBA project (e.g. \"Project\" or \"VBAProject\")."),
+    ("vba.Vba.ProjectInfo", 2, "Version of the VBA project as \"major.minor\", taken from the
+ PROJECTVERSION record (e.g. \"1485256679.65\"). This is not the version
+ of Office or of the VBA language."),
+    ("vba.Vba.ProjectInfo", 3, "Names of the libraries and projects referenced by the VBA project
+ (e.g. \"stdole\" or \"Office\")."),
+    ("vba.Vba.ProjectInfo", 4, "Number of modules declared in the `dir` stream. It can be greater than
+ the number of items in `modules`."),
 ];
