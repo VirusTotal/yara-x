@@ -664,3 +664,72 @@ def test_check_rule_name_regexp_error():
                      match=r"this rule name does not match regex `\^foo`"):
     compiler.add_source(rule)
   assert len(compiler.errors()) == 2
+
+def test_scan_releases_gil(tmp_path):
+  import threading
+
+  # This condition keeps the scanner busy for ~100ms without matching. The
+  # scan must be much longer than the interpreter's switch interval (5ms),
+  # otherwise a thread could get a few ticks even if the GIL is held.
+  rules = yara_x.compile(
+      'rule slow { condition: for any i in (0..200000000) : (i == -1) }')
+  scanner = yara_x.Scanner(rules)
+  path = tmp_path / 'data'
+  path.write_bytes(b'foo')
+
+  def ticks_during(scan):
+    # Counts how many times another thread runs while `scan` is in progress.
+    # If the GIL is held during the whole scan the count is zero, or one or
+    # two because of the switch right after the scan returns.
+    ticks = 0
+    started = threading.Event()
+    stop = threading.Event()
+
+    def count():
+      nonlocal ticks
+      started.set()
+      while not stop.is_set():
+        ticks += 1
+        stop.wait(0.001)
+
+    thread = threading.Thread(target=count)
+    thread.start()
+    started.wait()
+    before = ticks
+    scan()
+    after = ticks
+    stop.set()
+    thread.join()
+    return after - before
+
+  assert ticks_during(lambda: rules.scan(b'foo')) > 20
+  assert ticks_during(lambda: scanner.scan(b'foo')) > 20
+  assert ticks_during(lambda: scanner.scan_file(str(path))) > 20
+
+
+def test_scan_in_parallel():
+  import concurrent.futures
+
+  # The console callback runs in the scanning thread, which must acquire
+  # the GIL again for calling it.
+  rules = yara_x.compile(
+      'import "console" '
+      'rule test { strings: $a = "foo" condition: $a and console.log("hit") }')
+  logs = []
+
+  def scan(i):
+    # Rules can be shared between threads, scanners can't.
+    scanner = yara_x.Scanner(rules)
+    scanner.console_log(logs.append)
+    data = b'foo' if i % 2 == 0 else b'bar'
+    return [
+        len(scanner.scan(data).matching_rules)
+        + len(rules.scan(data).matching_rules)
+        for _ in range(100)
+    ]
+
+  with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    results = list(pool.map(scan, range(8)))
+
+  assert results == [[2] * 100, [0] * 100] * 4
+  assert logs == ['hit'] * 400
