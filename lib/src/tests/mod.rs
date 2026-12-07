@@ -2092,6 +2092,20 @@ fn regexp_patterns_2() {
     pattern_match!(r#"/a.(bc.){2}/"#, b"aabcabca", b"aabcabca");
     pattern_match!(r#"/(ab{1,2}c){1,3}/"#, b"abbcabc", b"abbcabc");
     pattern_match!(r#"/ab(c|cc){1,3}d/"#, b"abccccccd", b"abccccccd");
+    // The atom is taken from inside the repetition. The optional copies
+    // must not be matched both forward and backward from the atom.
+    pattern_match!(r#"/a{1,2}/"#, b"aaa", b"aa");
+    pattern_match!(r#"/.{1,4}/"#, b"abcdefg", b"abcd");
+    pattern_match!(r#"/a{1,2}b/"#, b"aaab", b"aab");
+    pattern_match!(r#"/(ab){1,2}c/"#, b"abababc", b"ababc");
+    pattern_match!(r#"/(a.){2,3}x/"#, b"a1a2a3a4x", b"a2a3a4x");
+    rule_true!(
+        r#"rule test {
+            strings: $a = /a{1,3}b/
+            condition: #a == 3 and @a[1] == 3 and !a[1] == 4
+        }"#,
+        b"aaaaaab"
+    );
     pattern_match!(r#"/abcd.{9}e/s"#, b"abcdxxxxxxxxxe", b"abcdxxxxxxxxxe");
     pattern_match!(r#"/abc.{0,3}def/s"#, b"abcdef", b"abcdef");
     pattern_match!(r#"/ab.{0,3}cdef/s"#, b"abcdef", b"abcdef");

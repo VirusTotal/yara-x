@@ -1158,13 +1158,21 @@ impl Compiler {
                     self.emit_clone(start, end)?;
                 }
 
-                if min > 1 {
-                    let adjustment =
-                        (min - 1) as usize * (end.bck - start.bck);
+                // Atoms were extracted from the first copy of `e`, which is
+                // the leftmost one in the forward direction. When matching
+                // backward from such an atom no other copy of `e` can be
+                // matched, so the atom's backward code location must point
+                // to the last copy, past every clone and split emitted above.
+                // Otherwise the optional copies are matched both forward and
+                // backward, and `a{1,2}` matches "aaa".
+                let new_end = self.location();
+                let adjustment = new_end.bck - end.bck;
+
+                if adjustment > 0 {
                     self.adjust_atoms_bck_loc(start, adjustment);
                 }
 
-                let end = self.location();
+                let end = new_end;
 
                 for _ in 0..max - min {
                     let split = self.bookmarks.pop().unwrap();
