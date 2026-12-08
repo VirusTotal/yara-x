@@ -42,6 +42,22 @@ fn align_section_offset(
     section_offset
 }
 
+fn align_section_size(section_raw_size: u32, file_alignment: u32) -> u32 {
+    if section_raw_size == 0 || file_alignment == 0 {
+        return section_raw_size;
+    }
+
+    // The Windows PE loader rounds non-zero SizeOfRawData up to a multiple of
+    // FileAlignment when mapping a section from disk. Cap the alignment to
+    // 64KB (the PE specification maximum for FileAlignment).
+    let align = min(file_alignment, 0x10000);
+    match section_raw_size.checked_rem(align) {
+        Some(0) => section_raw_size,
+        Some(rem) => section_raw_size.saturating_add(align - rem),
+        None => section_raw_size,
+    }
+}
+
 /// Convert a relative virtual address (RVA) to a file offset.
 ///
 /// An RVA is an offset relative to the base address of the executable
@@ -77,7 +93,9 @@ pub(crate) fn rva_to_offset(
         //
         // Example:
         // db6a9934570fa98a93a979e7e0e218e0c9710e5a787b18c6948f2eedd9338984
-        let size = max(s.virtual_size(), s.raw_data_size());
+        let aligned_raw_size =
+            align_section_size(s.raw_data_size(), file_alignment);
+        let size = max(s.virtual_size(), aligned_raw_size);
         let start = s.virtual_address();
         let end = start.saturating_add(size);
 
@@ -91,7 +109,7 @@ pub(crate) fn rva_to_offset(
                 file_alignment,
                 section_alignment,
             );
-            section_raw_size = s.raw_data_size();
+            section_raw_size = aligned_raw_size;
         }
     }
 
@@ -197,5 +215,64 @@ impl Section for crate::modules::protos::pe::Section {
 
     fn raw_data_size(&self) -> u32 {
         self.raw_data_size.unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockSection {
+        va: u32,
+        vsize: u32,
+        raw_off: u32,
+        raw_size: u32,
+    }
+
+    impl Section for MockSection {
+        fn virtual_address(&self) -> u32 {
+            self.va
+        }
+        fn virtual_size(&self) -> u32 {
+            self.vsize
+        }
+        fn raw_data_offset(&self) -> u32 {
+            self.raw_off
+        }
+        fn raw_data_size(&self) -> u32 {
+            self.raw_size
+        }
+    }
+
+    #[test]
+    fn rva_to_offset_rounds_up_unaligned_raw_size() {
+        let sections = [MockSection {
+            va: 0x1000,
+            vsize: 0x1000,
+            raw_off: 0x200,
+            raw_size: 0x10,
+        }];
+        // Windows maps SizeOfRawData rounded up to FileAlignment (0x200).
+        assert_eq!(
+            rva_to_offset(0x1040, &sections, 0x200, 0x1000),
+            Some(0x240)
+        );
+        assert_eq!(
+            rva_to_offset(0x11FF, &sections, 0x200, 0x1000),
+            Some(0x3FF)
+        );
+        // Past the aligned raw size (0x200), still unmapped on disk.
+        assert_eq!(rva_to_offset(0x1200, &sections, 0x200, 0x1000), None);
+    }
+
+    #[test]
+    fn rva_to_offset_keeps_zero_raw_size_unmapped() {
+        let sections = [MockSection {
+            va: 0x1000,
+            vsize: 0x1000,
+            raw_off: 0x200,
+            raw_size: 0,
+        }];
+        assert_eq!(rva_to_offset(0x1000, &sections, 0x200, 0x1000), None);
     }
 }
