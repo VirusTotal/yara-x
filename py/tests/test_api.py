@@ -748,3 +748,56 @@ def test_scan_in_parallel():
 
   assert results == [[2] * 100, [0] * 100] * 4
   assert logs == ['hit'] * 400
+
+
+def test_scan_buffers(tmp_path):
+  import array
+  import mmap
+
+  rules = yara_x.compile('rule test { strings: $a = "foo" condition: $a }')
+  scanner = yara_x.Scanner(rules)
+
+  path = tmp_path / 'data'
+  path.write_bytes(b'xxfooxx')
+
+  with path.open('rb') as f, \
+      mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+    for data in [
+        b'xxfooxx',
+        bytearray(b'xxfooxx'),
+        memoryview(b'xxfooxx'),
+        memoryview(b'xxfooxx')[2:5],
+        array.array('B', b'xxfooxx'),
+        mm,
+    ]:
+      assert len(rules.scan(data).matching_rules) == 1
+      assert len(scanner.scan(data).matching_rules) == 1
+
+  assert len(scanner.scan(bytearray()).matching_rules) == 0
+
+  # Non-contiguous buffers, and buffers with items larger than one byte, are
+  # not accepted.
+  with pytest.raises(BufferError):
+    scanner.scan(memoryview(b'xxfooxx')[::2])
+  with pytest.raises(BufferError):
+    scanner.scan(memoryview(b'xxfooxxx').cast('I'))
+  with pytest.raises(TypeError):
+    scanner.scan('foo')
+
+
+def test_scan_writable_buffer_is_copied():
+  # The console callback runs in the middle of the scan. Modifying the
+  # bytearray from there doesn't affect the data being scanned.
+  rules = yara_x.compile(
+      'import "console" '
+      'rule test { condition: console.log("x") and uint8(0) == 0x41 }')
+  scanner = yara_x.Scanner(rules)
+  data = bytearray(b'AAAA')
+
+  def callback(_):
+    data[0] = 0x42
+    data.extend(b'B' * 4096)
+
+  scanner.console_log(callback)
+  assert len(scanner.scan(data).matching_rules) == 1
+  assert data[0] == 0x42

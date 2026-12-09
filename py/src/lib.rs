@@ -28,8 +28,10 @@ use std::{io, mem};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use protobuf::MessageDyn;
+use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{
-    PyException, PyIOError, PyOverflowError, PyTypeError, PyValueError,
+    PyBufferError, PyException, PyIOError, PyOverflowError, PyTypeError,
+    PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -1223,20 +1225,24 @@ impl Scanner {
     fn scan(
         &mut self,
         py: Python<'_>,
-        data: &[u8],
+        data: &Bound<'_, PyAny>,
     ) -> PyResult<Py<ScanResults>> {
-        self.scan_detached(py, |s| s.scan(data))
+        let data = Data::new(py, data)?;
+        self.scan_detached(py, |s| s.scan(data.as_bytes()))
     }
 
     /// Like [`Scanner::scan`], but allows to specify additional scan options.
     fn scan_with_options(
         &mut self,
         py: Python<'_>,
-        data: &[u8],
+        data: &Bound<'_, PyAny>,
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
+        let data = Data::new(py, data)?;
         let options = yrx::ScanOptions::from(options);
-        self.scan_detached(py, |s| s.scan_with_options(data, options))
+        self.scan_detached(py, |s| {
+            s.scan_with_options(data.as_bytes(), options)
+        })
     }
 
     /// Scans a file.
@@ -1434,12 +1440,17 @@ impl RulesIter {
 #[pymethods]
 impl Rules {
     /// Scans in-memory data with these rules.
-    fn scan(&self, py: Python<'_>, data: &[u8]) -> PyResult<Py<ScanResults>> {
+    fn scan(
+        &self,
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<ScanResults>> {
+        let data = Data::new(py, data)?;
         let rules = &self.inner.rules;
         py.detach(|| {
             let mut scanner = yrx::Scanner::new(rules);
             let results = scanner
-                .scan(data)
+                .scan(data.as_bytes())
                 .map_err(|err| ScanError::new_err(err.to_string()))?;
             Python::attach(|py| scan_results_to_py(py, results))
         })
@@ -1449,15 +1460,16 @@ impl Rules {
     fn scan_with_options(
         &self,
         py: Python<'_>,
-        data: &[u8],
+        data: &Bound<'_, PyAny>,
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
+        let data = Data::new(py, data)?;
         let rules = &self.inner.rules;
         let options = yrx::ScanOptions::from(options);
         py.detach(|| {
             let mut scanner = yrx::Scanner::new(rules);
             let results = scanner
-                .scan_with_options(data, options)
+                .scan_with_options(data.as_bytes(), options)
                 .map_err(|err| ScanError::new_err(err.to_string()))?;
             Python::attach(|py| scan_results_to_py(py, results))
         })
@@ -1501,6 +1513,55 @@ impl Rules {
     /// Returns a list of modules imported by the rules.
     fn imports(&self) -> PyResult<Vec<&str>> {
         Ok(self.inner.rules.imports().collect())
+    }
+}
+
+/// Data to be scanned, obtained from any object that implements the buffer
+/// protocol, like `bytes`, `bytearray`, `memoryview` or `mmap`.
+///
+/// Read-only buffers are scanned in place, without copying them. Writable
+/// buffers are copied while the GIL is held, because once the GIL is released
+/// another thread could modify them in the middle of the scan. Notice that a
+/// read-only buffer is not necessarily immutable, a read-only `memoryview`
+/// of a `bytearray` can still change through the `bytearray`. Callers must
+/// not modify the underlying object while the scan is in progress, the same
+/// way that files must not be modified while `scan_file` is scanning them.
+enum Data {
+    Borrowed(PyBuffer<u8>),
+    Copied(Vec<u8>),
+}
+
+impl Data {
+    fn new(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let buf = PyBuffer::<u8>::get(obj)?;
+        if !buf.is_c_contiguous() {
+            return Err(PyBufferError::new_err("buffer is not contiguous"));
+        }
+        if buf.readonly() {
+            Ok(Data::Borrowed(buf))
+        } else {
+            Ok(Data::Copied(buf.to_vec(py)?))
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            // An empty buffer can have a null pointer, which is not valid
+            // for `from_raw_parts`.
+            Data::Borrowed(buf) if buf.item_count() > 0 => {
+                // SAFETY: the buffer is contiguous, made of `u8` items, and
+                // it stays alive while `self` is borrowed. Its content must
+                // not change during the scan, see the comment above.
+                unsafe {
+                    std::slice::from_raw_parts(
+                        buf.buf_ptr() as *const u8,
+                        buf.item_count(),
+                    )
+                }
+            }
+            Data::Borrowed(_) => &[],
+            Data::Copied(data) => data.as_slice(),
+        }
     }
 }
 
