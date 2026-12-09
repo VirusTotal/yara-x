@@ -1025,6 +1025,46 @@ struct Scanner {
     inner: yrx::Scanner<'static>,
 }
 
+impl Scanner {
+    /// Runs a scan with the GIL released, so that other Python threads can keep
+    /// running while the scan is in progress.
+    ///
+    /// `yrx::Scanner` and `yrx::ScanResults` are not `Send`, but `Python::detach`
+    /// runs the closure synchronously in the current thread, so they never leave
+    /// it. Callbacks invoked during the scan (like the one set with `console_log`)
+    /// acquire the GIL again by themselves.
+    fn scan_detached<'a, F>(
+        &'a mut self,
+        py: Python<'_>,
+        f: F,
+    ) -> PyResult<Py<ScanResults>>
+    where
+        F: FnOnce(
+                &'a mut yrx::Scanner<'static>,
+            ) -> Result<
+                yrx::ScanResults<'a, 'static>,
+                yrx::errors::ScanError,
+            > + Send,
+    {
+        struct AssertSend<T>(T);
+        // SAFETY: see the comment above, the value never leaves this thread.
+        unsafe impl<T> Send for AssertSend<T> {}
+
+        let scanner = AssertSend(&mut self.inner);
+        let results = py
+            .detach(move || {
+                // Use the whole wrapper inside the closure, so that the closure
+                // captures `AssertSend` and not just the non-`Send` field.
+                let scanner = scanner;
+                AssertSend(f(scanner.0))
+            })
+            .0
+            .map_err(map_scan_err)?;
+
+        scan_results_to_py(py, results)
+    }
+}
+
 #[pymethods]
 impl Scanner {
     /// Creates a new [`Scanner`] with a given set of [`Rules`].
@@ -1180,41 +1220,43 @@ impl Scanner {
     }
 
     /// Scans in-memory data.
-    fn scan(&mut self, data: &[u8]) -> PyResult<Py<ScanResults>> {
-        let results = self.inner.scan(data).map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+    fn scan(
+        &mut self,
+        py: Python<'_>,
+        data: &[u8],
+    ) -> PyResult<Py<ScanResults>> {
+        self.scan_detached(py, |s| s.scan(data))
     }
 
     /// Like [`Scanner::scan`], but allows to specify additional scan options.
     fn scan_with_options(
         &mut self,
+        py: Python<'_>,
         data: &[u8],
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
-        let results = self
-            .inner
-            .scan_with_options(data, yrx::ScanOptions::from(options))
-            .map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+        let options = yrx::ScanOptions::from(options);
+        self.scan_detached(py, |s| s.scan_with_options(data, options))
     }
 
     /// Scans a file.
-    fn scan_file(&mut self, path: PathBuf) -> PyResult<Py<ScanResults>> {
-        let results = self.inner.scan_file(path).map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+    fn scan_file(
+        &mut self,
+        py: Python<'_>,
+        path: PathBuf,
+    ) -> PyResult<Py<ScanResults>> {
+        self.scan_detached(py, |s| s.scan_file(path))
     }
 
     /// Like [`Scanner::scan_file`], but allows to specify additional scan options.
     fn scan_file_with_options(
         &mut self,
+        py: Python<'_>,
         path: PathBuf,
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
-        let results = self
-            .inner
-            .scan_file_with_options(path, yrx::ScanOptions::from(options))
-            .map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+        let options = yrx::ScanOptions::from(options);
+        self.scan_detached(py, |s| s.scan_file_with_options(path, options))
     }
 }
 
@@ -1392,25 +1434,33 @@ impl RulesIter {
 #[pymethods]
 impl Rules {
     /// Scans in-memory data with these rules.
-    fn scan(&self, data: &[u8]) -> PyResult<Py<ScanResults>> {
-        let mut scanner = yrx::Scanner::new(&self.inner.rules);
-        let results = scanner
-            .scan(data)
-            .map_err(|err| ScanError::new_err(err.to_string()))?;
-        Python::attach(|py| scan_results_to_py(py, results))
+    fn scan(&self, py: Python<'_>, data: &[u8]) -> PyResult<Py<ScanResults>> {
+        let rules = &self.inner.rules;
+        py.detach(|| {
+            let mut scanner = yrx::Scanner::new(rules);
+            let results = scanner
+                .scan(data)
+                .map_err(|err| ScanError::new_err(err.to_string()))?;
+            Python::attach(|py| scan_results_to_py(py, results))
+        })
     }
 
     /// Scans in-memory data with these rules.
     fn scan_with_options(
         &self,
+        py: Python<'_>,
         data: &[u8],
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
-        let mut scanner = yrx::Scanner::new(&self.inner.rules);
-        let results = scanner
-            .scan_with_options(data, yrx::ScanOptions::from(options))
-            .map_err(|err| ScanError::new_err(err.to_string()))?;
-        Python::attach(|py| scan_results_to_py(py, results))
+        let rules = &self.inner.rules;
+        let options = yrx::ScanOptions::from(options);
+        py.detach(|| {
+            let mut scanner = yrx::Scanner::new(rules);
+            let results = scanner
+                .scan_with_options(data, options)
+                .map_err(|err| ScanError::new_err(err.to_string()))?;
+            Python::attach(|py| scan_results_to_py(py, results))
+        })
     }
 
     /// Serializes the rules into a file-like object.
