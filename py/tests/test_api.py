@@ -667,44 +667,59 @@ def test_check_rule_name_regexp_error():
 
 def test_scan_releases_gil(tmp_path):
   import threading
+  import time
 
   # This condition keeps the scanner busy for ~100ms without matching. The
-  # scan must be much longer than the interpreter's switch interval (5ms),
-  # otherwise a thread could get a few ticks even if the GIL is held.
+  # scan must be much longer than the interpreter's switch interval (5ms).
   rules = yara_x.compile(
       'rule slow { condition: for any i in (0..200000000) : (i == -1) }')
   scanner = yara_x.Scanner(rules)
+  options = yara_x.ScanOptions()
   path = tmp_path / 'data'
   path.write_bytes(b'foo')
 
-  def ticks_during(scan):
-    # Counts how many times another thread runs while `scan` is in progress.
-    # If the GIL is held during the whole scan the count is zero, or one or
-    # two because of the switch right after the scan returns.
-    ticks = 0
+  def assert_releases_gil(scan):
+    # Measures the longest gap during which another Python thread cannot run.
+    # Avoids short timeouts like Event.wait(0.001), which quantize to ~15.6ms
+    # on Windows. If the GIL is held during `scan`, the probe thread stalls
+    # for the entire scan duration (max_gap ~= elapsed).
     started = threading.Event()
     stop = threading.Event()
+    max_gap = 0.0
 
-    def count():
-      nonlocal ticks
+    def probe():
+      nonlocal max_gap
+      prev = time.monotonic()
       started.set()
       while not stop.is_set():
-        ticks += 1
-        stop.wait(0.001)
+        now = time.monotonic()
+        gap = now - prev
+        if gap > max_gap:
+          max_gap = gap
+        prev = now
+      gap = time.monotonic() - prev
+      if gap > max_gap:
+        max_gap = gap
 
-    thread = threading.Thread(target=count)
+    thread = threading.Thread(target=probe)
     thread.start()
     started.wait()
-    before = ticks
+    t0 = time.monotonic()
     scan()
-    after = ticks
+    elapsed = time.monotonic() - t0
     stop.set()
     thread.join()
-    return after - before
+    assert max_gap < elapsed * 0.5, (
+        f'GIL appears to have been held during scan '
+        f'(max_gap={max_gap:.4f}s, elapsed={elapsed:.4f}s)')
 
-  assert ticks_during(lambda: rules.scan(b'foo')) > 20
-  assert ticks_during(lambda: scanner.scan(b'foo')) > 20
-  assert ticks_during(lambda: scanner.scan_file(str(path))) > 20
+  assert_releases_gil(lambda: rules.scan(b'foo'))
+  assert_releases_gil(lambda: rules.scan_with_options(b'foo', options))
+  assert_releases_gil(lambda: scanner.scan(b'foo'))
+  assert_releases_gil(lambda: scanner.scan_with_options(b'foo', options))
+  assert_releases_gil(lambda: scanner.scan_file(str(path)))
+  assert_releases_gil(
+      lambda: scanner.scan_file_with_options(str(path), options))
 
 
 def test_scan_in_parallel():

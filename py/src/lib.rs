@@ -1025,6 +1025,46 @@ struct Scanner {
     inner: yrx::Scanner<'static>,
 }
 
+impl Scanner {
+    /// Runs a scan with the GIL released, so that other Python threads can keep
+    /// running while the scan is in progress.
+    ///
+    /// `yrx::Scanner` and `yrx::ScanResults` are not `Send`, but `Python::detach`
+    /// runs the closure synchronously in the current thread, so they never leave
+    /// it. Callbacks invoked during the scan (like the one set with `console_log`)
+    /// acquire the GIL again by themselves.
+    fn scan_detached<'a, F>(
+        &'a mut self,
+        py: Python<'_>,
+        f: F,
+    ) -> PyResult<Py<ScanResults>>
+    where
+        F: FnOnce(
+                &'a mut yrx::Scanner<'static>,
+            ) -> Result<
+                yrx::ScanResults<'a, 'static>,
+                yrx::errors::ScanError,
+            > + Send,
+    {
+        struct AssertSend<T>(T);
+        // SAFETY: see the comment above, the value never leaves this thread.
+        unsafe impl<T> Send for AssertSend<T> {}
+
+        let scanner = AssertSend(&mut self.inner);
+        let results = py
+            .detach(move || {
+                // Use the whole wrapper inside the closure, so that the closure
+                // captures `AssertSend` and not just the non-`Send` field.
+                let scanner = scanner;
+                AssertSend(f(scanner.0))
+            })
+            .0
+            .map_err(map_scan_err)?;
+
+        scan_results_to_py(py, results)
+    }
+}
+
 #[pymethods]
 impl Scanner {
     /// Creates a new [`Scanner`] with a given set of [`Rules`].
@@ -1185,9 +1225,7 @@ impl Scanner {
         py: Python<'_>,
         data: &[u8],
     ) -> PyResult<Py<ScanResults>> {
-        let results = scan_detached(py, &mut self.inner, |s| s.scan(data))
-            .map_err(map_scan_err)?;
-        scan_results_to_py(py, results)
+        self.scan_detached(py, |s| s.scan(data))
     }
 
     /// Like [`Scanner::scan`], but allows to specify additional scan options.
@@ -1198,11 +1236,7 @@ impl Scanner {
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
         let options = yrx::ScanOptions::from(options);
-        let results = scan_detached(py, &mut self.inner, |s| {
-            s.scan_with_options(data, options)
-        })
-        .map_err(map_scan_err)?;
-        scan_results_to_py(py, results)
+        self.scan_detached(py, |s| s.scan_with_options(data, options))
     }
 
     /// Scans a file.
@@ -1211,10 +1245,7 @@ impl Scanner {
         py: Python<'_>,
         path: PathBuf,
     ) -> PyResult<Py<ScanResults>> {
-        let results =
-            scan_detached(py, &mut self.inner, |s| s.scan_file(path))
-                .map_err(map_scan_err)?;
-        scan_results_to_py(py, results)
+        self.scan_detached(py, |s| s.scan_file(path))
     }
 
     /// Like [`Scanner::scan_file`], but allows to specify additional scan options.
@@ -1225,11 +1256,7 @@ impl Scanner {
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
         let options = yrx::ScanOptions::from(options);
-        let results = scan_detached(py, &mut self.inner, |s| {
-            s.scan_file_with_options(path, options)
-        })
-        .map_err(map_scan_err)?;
-        scan_results_to_py(py, results)
+        self.scan_detached(py, |s| s.scan_file_with_options(path, options))
     }
 }
 
@@ -1408,10 +1435,14 @@ impl RulesIter {
 impl Rules {
     /// Scans in-memory data with these rules.
     fn scan(&self, py: Python<'_>, data: &[u8]) -> PyResult<Py<ScanResults>> {
-        let mut scanner = yrx::Scanner::new(&self.inner.rules);
-        let results = scan_detached(py, &mut scanner, |s| s.scan(data))
-            .map_err(|err| ScanError::new_err(err.to_string()))?;
-        scan_results_to_py(py, results)
+        let rules = &self.inner.rules;
+        py.detach(|| {
+            let mut scanner = yrx::Scanner::new(rules);
+            let results = scanner
+                .scan(data)
+                .map_err(|err| ScanError::new_err(err.to_string()))?;
+            Python::attach(|py| scan_results_to_py(py, results))
+        })
     }
 
     /// Scans in-memory data with these rules.
@@ -1421,13 +1452,15 @@ impl Rules {
         data: &[u8],
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
-        let mut scanner = yrx::Scanner::new(&self.inner.rules);
+        let rules = &self.inner.rules;
         let options = yrx::ScanOptions::from(options);
-        let results = scan_detached(py, &mut scanner, |s| {
-            s.scan_with_options(data, options)
+        py.detach(|| {
+            let mut scanner = yrx::Scanner::new(rules);
+            let results = scanner
+                .scan_with_options(data, options)
+                .map_err(|err| ScanError::new_err(err.to_string()))?;
+            Python::attach(|py| scan_results_to_py(py, results))
         })
-        .map_err(|err| ScanError::new_err(err.to_string()))?;
-        scan_results_to_py(py, results)
     }
 
     /// Serializes the rules into a file-like object.
@@ -1469,39 +1502,6 @@ impl Rules {
     fn imports(&self) -> PyResult<Vec<&str>> {
         Ok(self.inner.rules.imports().collect())
     }
-}
-
-/// Runs a scan with the GIL released, so that other Python threads can keep
-/// running while the scan is in progress.
-///
-/// `yrx::Scanner` and `yrx::ScanResults` are not `Send`, but `Python::detach`
-/// runs the closure synchronously in the current thread, so they never leave
-/// it. Callbacks invoked during the scan (like the one set with `console_log`)
-/// acquire the GIL again by themselves.
-fn scan_detached<'a, 'r, F>(
-    py: Python<'_>,
-    scanner: &'a mut yrx::Scanner<'r>,
-    f: F,
-) -> Result<yrx::ScanResults<'a, 'r>, yrx::errors::ScanError>
-where
-    F: FnOnce(
-            &'a mut yrx::Scanner<'r>,
-        )
-            -> Result<yrx::ScanResults<'a, 'r>, yrx::errors::ScanError>
-        + Send,
-{
-    struct AssertSend<T>(T);
-    // SAFETY: see the comment above, the value never leaves this thread.
-    unsafe impl<T> Send for AssertSend<T> {}
-
-    let scanner = AssertSend(scanner);
-    py.detach(move || {
-        // Use the whole wrapper inside the closure, so that the closure
-        // captures `AssertSend` and not just the non-`Send` field.
-        let scanner = scanner;
-        AssertSend(f(scanner.0))
-    })
-    .0
 }
 
 fn scan_results_to_py(
