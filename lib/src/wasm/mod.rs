@@ -947,7 +947,7 @@ pub(crate) fn search_for_patterns(caller: &mut Caller<'_, ScanContext>) {
     // to abort the execution of rule conditions as soon as possible
     // after the timeout was detected by `search_for_patterns`.
     if matches!(
-        caller.data_mut().search_for_patterns(),
+        ScanContext::search_for_patterns_from_wasm(caller),
         Err(ScanError::Timeout)
     ) {
         caller.as_context_mut().set_epoch_deadline(0);
@@ -960,7 +960,7 @@ pub(crate) fn rule_match(
     caller: &mut Caller<'_, ScanContext>,
     rule_id: RuleId,
 ) {
-    caller.data_mut().track_rule_match(rule_id);
+    ScanContext::track_rule_match(caller, rule_id);
 }
 
 /// Invoked from WASM to notify when a rule doesn't match.
@@ -969,7 +969,7 @@ pub(crate) fn rule_no_match(
     caller: &mut Caller<'_, ScanContext>,
     rule_id: RuleId,
 ) {
-    caller.data_mut().track_rule_no_match(rule_id);
+    ScanContext::track_rule_no_match(caller, rule_id);
 }
 
 /// Invoked from WASM to ask whether a pattern matches at a given file

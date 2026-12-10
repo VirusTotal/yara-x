@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 use std::fs;
 use std::io::Read;
+use std::marker::PhantomData;
+use std::mem::transmute;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::slice::Iter;
@@ -14,6 +16,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use bitvec::order::Lsb0;
+use bitvec::slice::BitSlice;
 #[cfg(unix)]
 use memmap2::Advice;
 use memmap2::{Mmap, MmapOptions};
@@ -21,13 +24,11 @@ use protobuf::{CodedInputStream, MessageDyn};
 use rustc_hash::FxHashMap as HashMap;
 use thiserror::Error;
 
-use crate::Variable;
 use crate::compiler::{RuleId, Rules};
 use crate::models::Rule;
 use crate::modules::{
     ModuleContext, ModuleError, RegisteredModule, module_by_name,
 };
-use crate::scanner::context::PinnedScanContext;
 pub(crate) use crate::scanner::context::RuntimeObject;
 pub(crate) use crate::scanner::context::RuntimeObjectHandle;
 pub(crate) use crate::scanner::context::ScanContext;
@@ -35,6 +36,11 @@ pub(crate) use crate::scanner::context::ScanState;
 pub(crate) use crate::scanner::matches::Match;
 use crate::types::{Struct, TypeValue};
 use crate::variables::VariableError;
+use crate::wasm::MATCHING_RULES_BITMAP_BASE;
+use crate::wasm::runtime::{
+    AsContext, AsContextMut, Global, Instance, Store, TypedFunc, Val,
+};
+use crate::{Variable, wasm};
 
 mod context;
 mod matches;
@@ -188,18 +194,119 @@ impl<'a> ScanOptions<'a> {
 /// in-memory data sequentially, but you need multiple scanners for scanning in
 /// parallel.
 pub struct Scanner<'r> {
-    ctx: PinnedScanContext<'r>,
     use_mmap: bool,
     max_scan_size: Option<usize>,
+    // Exported WASM handles kept as siblings of `wasm_store` so no
+    // `&mut ScanContext` is alive while `wasm_store` is borrowed to run WASM
+    // code or mutate WASM memory/globals. Declared before `wasm_store` so
+    // handles are dropped before the store tears down runtime callbacks.
+    // (`main_memory` and `pattern_search_done` live in `ScanContext.wasm`
+    // because WASM host callbacks also need them via `Caller::data`.)
+    _wasm_instance: Instance,
+    wasm_main_func: TypedFunc<(), i32>,
+    wasm_filesize: Global,
+    // `Store` requires a `'static` data type, so `ScanContext`'s lifetimes are
+    // erased to `'static` on construction and restored in `ctx` / `ctx_mut`.
+    wasm_store: Store<ScanContext<'static, 'static>>,
+    // Uses `PhantomData<ScanContext<'r, 'static>>` (rather than
+    // `PhantomData<&'r Rules>`) so the drop checker knows dropping `Scanner`
+    // drops a `ScanContext<'r, '_>` — including any `console_log` callback
+    // whose destructor may access data borrowed for `'r`.
+    _ctx: PhantomData<ScanContext<'r, 'static>>,
 }
 
 impl<'r> Scanner<'r> {
     /// Creates a new scanner.
     pub fn new(rules: &'r Rules) -> Self {
+        crate::init_logger();
+
+        let num_rules = rules.num_rules() as u32;
+        let num_patterns = rules.num_patterns() as u32;
+
+        let ctx = ScanContext::new(rules);
+
+        // `Store` requires a `'static` data type, so we erase `ScanContext`'s
+        // lifetimes to `'static`. This is safe because `_ctx` ties `Scanner`'s
+        // lifetime to `ScanContext<'r, 'static>` for drop checking (ensuring
+        // `'r` — both the rules and anything borrowed by a `console_log`
+        // callback — strictly outlives the scanner), and `ctx`/`ctx_mut`
+        // restore `'r` and bound `'d` to `&self`/`&mut self`.
+        let mut wasm_store = Store::new(wasm::get_engine(), unsafe {
+            transmute::<ScanContext<'r, '_>, ScanContext<'static, 'static>>(
+                ctx,
+            )
+        });
+
+        // Instantiate the module. This takes the wasm code provided by the
+        // `wasm_mod` function and links its imported functions with the
+        // implementations that YARA provides.
+        let wasm_instance = wasm::get_linker()
+            .instantiate(wasm_store.as_context_mut(), rules.wasm_mod())
+            .unwrap();
+
+        // Compute the base offset for the bitmap that contains matching
+        // information for patterns. This bitmap has 1 bit per pattern, the
+        // N-th bit is set if pattern with PatternId = N matched. The bitmap
+        // starts right after the bitmap that contains matching information
+        // for rules.
+        let matching_patterns_bitmap_base =
+            MATCHING_RULES_BITMAP_BASE as u32 + num_rules.div_ceil(8);
+
+        // Compute the required memory size in 64KB pages.
+        let mem_size = u32::div_ceil(
+            matching_patterns_bitmap_base + num_patterns.div_ceil(8),
+            65536,
+        );
+
+        // The main memory and the global variables are defined and exported by
+        // the module itself, see `WasmModuleBuilder::new`.
+        let wasm_main_memory = wasm_instance
+            .get_memory(wasm_store.as_context_mut(), "main_memory")
+            .unwrap();
+
+        if mem_size > 1 {
+            wasm_main_memory
+                .grow(wasm_store.as_context_mut(), (mem_size - 1) as u64)
+                .unwrap();
+        }
+
+        wasm_instance
+            .get_global(
+                wasm_store.as_context_mut(),
+                "matching_patterns_bitmap_base",
+            )
+            .unwrap()
+            .set(
+                wasm_store.as_context_mut(),
+                Val::I32(matching_patterns_bitmap_base as i32),
+            )
+            .unwrap();
+
+        let wasm_filesize = wasm_instance
+            .get_global(wasm_store.as_context_mut(), "filesize")
+            .unwrap();
+
+        let wasm_pattern_search_done = wasm_instance
+            .get_global(wasm_store.as_context_mut(), "pattern_search_done")
+            .unwrap();
+
+        // Obtain a reference to the "main" function exported by the module.
+        let wasm_main_func = wasm_instance
+            .get_typed_func::<(), i32>(wasm_store.as_context_mut(), "main")
+            .unwrap();
+
+        let ctx = wasm_store.data_mut();
+        ctx.wasm.main_memory = Some(wasm_main_memory);
+        ctx.wasm.pattern_search_done = Some(wasm_pattern_search_done);
+
         Self {
-            ctx: PinnedScanContext::new(rules),
+            _wasm_instance: wasm_instance,
+            wasm_main_func,
+            wasm_filesize,
+            wasm_store,
             use_mmap: true,
             max_scan_size: None,
+            _ctx: PhantomData,
         }
     }
 
@@ -212,7 +319,7 @@ impl<'r> Scanner<'r> {
     /// the scanner could potentially continue running for a longer period than
     /// the specified timeout.
     pub fn set_timeout(&mut self, timeout: Duration) -> &mut Self {
-        self.ctx.get_mut().set_timeout(timeout);
+        self.ctx_mut().set_timeout(timeout);
         self
     }
 
@@ -221,7 +328,7 @@ impl<'r> Scanner<'r> {
     /// When some pattern reaches the maximum number of patterns it won't
     /// produce more matches.
     pub fn max_matches_per_pattern(&mut self, n: usize) -> &mut Self {
-        self.ctx.get_mut().tracker.pattern_matches.max_matches_per_pattern(n);
+        self.ctx_mut().tracker.pattern_matches.max_matches_per_pattern(n);
         self
     }
 
@@ -277,7 +384,7 @@ impl<'r> Scanner<'r> {
     /// assert!(matches.next().is_none()); // No other matches are returned
     /// ```
     pub fn fast_scan(&mut self, yes: bool) -> &mut Self {
-        self.ctx.get_mut().tracker.fast_scan = yes;
+        self.ctx_mut().tracker.fast_scan = yes;
         self
     }
 
@@ -359,7 +466,7 @@ impl<'r> Scanner<'r> {
     where
         F: FnMut(String) + 'r,
     {
-        self.ctx.get_mut().console_log = Some(Box::new(callback));
+        self.ctx_mut().console_log = Some(Box::new(callback));
         self
     }
 
@@ -370,7 +477,7 @@ impl<'r> Scanner<'r> {
     /// match context size is 0, which means that [`crate::Match::data_with_context`]
     /// will return exactly the same data as [`crate::Match::data`].
     pub fn match_context_size(&mut self, size: usize) -> &mut Self {
-        self.ctx.get_mut().match_context_size = size;
+        self.ctx_mut().match_context_size = size;
         self
     }
 
@@ -443,7 +550,7 @@ impl<'r> Scanner<'r> {
     where
         VariableError: From<<T as TryInto<Variable>>::Error>,
     {
-        self.ctx.get_mut().set_global(ident, value)?;
+        self.ctx_mut().set_global(ident, value)?;
         Ok(self)
     }
 
@@ -500,8 +607,7 @@ impl<'r> Scanner<'r> {
             });
         }
 
-        self.ctx
-            .get_mut()
+        self.ctx_mut()
             .user_provided_module_outputs
             .insert(full_name.to_string(), data);
 
@@ -557,7 +663,7 @@ impl<'r> Scanner<'r> {
     /// for subsequent scans, use [`Scanner::clear_profiling_data`].
     #[cfg(feature = "rules-profiling")]
     pub fn slowest_rules(&self, n: usize) -> Vec<ProfilingData<'_>> {
-        self.ctx.get().slowest_rules(n)
+        self.ctx().slowest_rules(n)
     }
 
     /// Clears all accumulated profiling data.
@@ -567,11 +673,201 @@ impl<'r> Scanner<'r> {
     /// the results reflect only the data gathered after this method is called.
     #[cfg(feature = "rules-profiling")]
     pub fn clear_profiling_data(&mut self) {
-        self.ctx.get_mut().clear_profiling_data()
+        self.ctx_mut().clear_profiling_data()
     }
 }
 
 impl<'r> Scanner<'r> {
+    /// Returns a reference to the underlying [`ScanContext`].
+    #[inline]
+    pub(crate) fn ctx<'d>(&'d self) -> &'d ScanContext<'r, 'd> {
+        // SAFETY: `self._ctx` guarantees `'r` strictly outlives `self`, and
+        // both the reference lifetime and scanned-data lifetime `'d` are
+        // bounded by `&'d self`.
+        unsafe {
+            transmute::<&ScanContext<'static, 'static>, &ScanContext<'r, 'd>>(
+                self.wasm_store.data(),
+            )
+        }
+    }
+
+    /// Returns a mutable reference to the underlying [`ScanContext`].
+    #[inline]
+    pub(crate) fn ctx_mut<'d>(&'d mut self) -> &'d mut ScanContext<'r, 'd> {
+        // SAFETY: `self._ctx` guarantees `'r` strictly outlives `self`, and
+        // both the exclusive borrow and scanned-data lifetime `'d` are bounded
+        // by `&'d mut self`, preventing aliasing borrows.
+        unsafe {
+            transmute::<
+                &mut ScanContext<'static, 'static>,
+                &mut ScanContext<'r, 'd>,
+            >(self.wasm_store.data_mut())
+        }
+    }
+
+    /// Returns an immutable [`BitSlice`] of length `num_rules` backed by the
+    /// matching-rules bitmap in WASM linear memory.
+    #[inline]
+    pub(crate) fn rules_bitmap(&self) -> &BitSlice<u8, Lsb0> {
+        let main_memory = self.wasm_store.data().wasm.main_memory.unwrap();
+        let main_mem = main_memory.data(self.wasm_store.as_context());
+        self.wasm_store.data().wasm.rules_bitmap(main_mem)
+    }
+
+    /// Resets the scan context and WASM store state, preparing for a new scan.
+    pub(crate) fn reset(&mut self) {
+        let (timeout_secs, clear_bitmaps) = self.ctx_mut().reset();
+
+        if clear_bitmaps {
+            let main_memory = self.wasm_store.data().wasm.main_memory.unwrap();
+            let (main_mem, ctx) = main_memory
+                .data_and_store_mut(self.wasm_store.as_context_mut());
+            ctx.wasm.clear_bitmaps(main_mem);
+        }
+
+        // Sets the deadline for the WASM store. The WASM main function
+        // will abort if the deadline is reached while the function is being
+        // executed.
+        self.wasm_store.set_epoch_deadline(timeout_secs);
+        self.wasm_store
+            .epoch_deadline_callback(|_| Err(ScanError::Timeout.into()));
+    }
+
+    /// Sets the value of the global variable `filesize`.
+    pub(crate) fn set_filesize(&mut self, filesize: i64) {
+        self.wasm_filesize
+            .set(self.wasm_store.as_context_mut(), Val::I64(filesize))
+            .unwrap();
+    }
+
+    /// Sets the value of the flag that indicates if the pattern search phase
+    /// was already executed.
+    pub(crate) fn set_pattern_search_done(&mut self, done: bool) {
+        let pattern_search_done =
+            self.wasm_store.data().wasm.pattern_search_done.unwrap();
+        pattern_search_done
+            .set(self.wasm_store.as_context_mut(), Val::I32(done as i32))
+            .unwrap();
+    }
+
+    /// Copies the matching-patterns bitmap into WASM linear memory if any
+    /// pattern matched since the last reset.
+    pub(crate) fn sync_patterns_bitmap(&mut self) {
+        if self.wasm_store.data().tracker.has_pattern_matches {
+            let main_memory = self.wasm_store.data().wasm.main_memory.unwrap();
+            let (main_mem, ctx) = main_memory
+                .data_and_store_mut(self.wasm_store.as_context_mut());
+            ctx.wasm.copy_patterns_bitmap(
+                main_mem,
+                ctx.tracker.matching_patterns.as_raw_slice(),
+            );
+        }
+    }
+
+    /// Invokes the main function, which evaluates the rules' conditions. It
+    /// calls `ScanContext::search_for_patterns` (which does the Aho-Corasick
+    /// scanning) only if necessary.
+    ///
+    /// This will return [ScanError::Timeout], if a timeout occurs while
+    /// searching for patterns or evaluating the conditions.
+    pub(crate) fn eval_conditions(&mut self) -> Result<(), ScanError> {
+        // Save the time in which the evaluation started.
+        #[cfg(feature = "rules-profiling")]
+        {
+            let ctx = self.ctx_mut();
+            ctx.rule_execution_start_time = ctx.clock.raw();
+        }
+
+        // Invoke the main function, which evaluates the rules' conditions. It
+        // calls `ScanContext::search_for_patterns` (which does the
+        // Aho-Corasick scanning) only if necessary.
+        //
+        // No reference to `ScanContext` is alive across this call, so host
+        // callbacks invoked by WASM can exclusively borrow `ScanContext` via
+        // `Caller::data_mut` without aliasing.
+        //
+        // This will return Err(ScanError::Timeout), when the scan timeout is
+        // reached while WASM code is being executed.
+        let eval_result =
+            self.wasm_main_func.call(self.wasm_store.as_context_mut(), ());
+
+        let ctx = self.ctx_mut();
+
+        #[cfg(feature = "rules-profiling")]
+        if eval_result.is_err() {
+            // If a timeout occurs, the methods `ctx.track_rule_no_match` or
+            // `ctx.track_rule_match` may not be invoked for the currently
+            // executing rule. This means that the time spent within that rule
+            // has not been recorded yet, so we need to update it here.
+            //
+            // The ID of the rule that was running during the timeout can be
+            // determined as the one immediately following the last executed
+            // rule, based on the assumption that rules are processed in a
+            // strictly ascending ID order.
+            //
+            // Additionally, if the timeout happens after `ctx.last_executed_rule`
+            // has been updated with the last rule ID, we might end up calling
+            // `update_time_spent_in_rule` with an ID that is off by one.
+            // However, this function is designed to handle such cases
+            // gracefully.
+            ctx.update_time_spent_in_rule(
+                ctx.last_executed_rule
+                    .map_or(RuleId::from(0), |rule_id| rule_id.next()),
+            );
+        }
+
+        #[cfg(all(feature = "rules-profiling", feature = "logging"))]
+        {
+            let most_expensive_rules = ctx.slowest_rules(10);
+            if !most_expensive_rules.is_empty() {
+                log::info!("Most expensive rules:");
+                for profiling_data in most_expensive_rules {
+                    log::info!("+ namespace: {}", profiling_data.namespace);
+                    log::info!("  rule: {}", profiling_data.rule);
+                    log::info!(
+                        "  pattern matching time: {:?}",
+                        profiling_data.pattern_matching_time
+                    );
+                    log::info!(
+                        "  condition execution time: {:?}",
+                        profiling_data.condition_exec_time
+                    );
+                }
+            }
+        }
+
+        // `matching_rules` must be empty at this point. Matching rules were
+        // being tracked by the `matching_rules_per_ns` map, but we are about
+        // to move them to `matching_rules` while leaving the map empty.
+        assert!(ctx.matching_rules.is_empty());
+
+        // Move the matching rules to the `matching_rules` vector, leaving the
+        // `matching_rules_per_ns` map empty.
+        for rules in ctx.matching_rules_per_ns.values_mut() {
+            for rule_id in rules.drain(0..) {
+                ctx.matching_rules.push(rule_id);
+            }
+        }
+
+        // The WASM code that evaluates the conditions returns
+        // `ScanError::Timeout` if a timeout occurs during its execution.
+        // However, a timeout may also happen while `search_for_patterns`
+        // is running. In that case, the function returns `Ok(0)` but the
+        // scan state is updated to `ScanState::Timeout`.
+        match eval_result {
+            Ok(0) => match ctx.scan_state {
+                ScanState::Timeout => Err(ScanError::Timeout),
+                _ => Ok(()),
+            },
+            Ok(v) => panic!("WASM main returned: {v}"),
+            Err(err) if err.is::<ScanError>() => {
+                Err(err.downcast::<ScanError>().unwrap())
+            }
+            Err(err) => panic!(
+                "unexpected error while executing WASM main function: {err}"
+            ),
+        }
+    }
     fn load_file<'a>(
         &self,
         path: &Path,
@@ -624,13 +920,11 @@ impl<'r> Scanner<'r> {
         data: ScannedData<'a>,
         options: Option<ScanOptions<'opts>>,
     ) -> Result<ScanResults<'a, 'r>, ScanError> {
-        let ctx = self.ctx.get_mut();
-
         // Clear information about matches found in a previous scan, if any.
-        ctx.reset();
+        self.reset();
 
         // Set the global variable `filesize` to the size of the scanned data.
-        ctx.set_filesize(data.len() as i64);
+        self.set_filesize(data.len() as i64);
 
         // Create the context that will be passed to the main function of each
         // module.
@@ -648,125 +942,136 @@ impl<'r> Scanner<'r> {
             mod_ctx.set_module_metadata(module.name(), meta);
         }
 
-        // Indicate that the scanner is currently scanning the given data.
-        ctx.scan_state = ScanState::ScanningData(data);
+        {
+            let ctx = self.ctx_mut();
 
-        let data = match &ctx.scan_state {
-            ScanState::ScanningData(data) => data.as_ref(),
-            _ => unreachable!(),
-        };
+            for module_name in ctx.compiled_rules.imports() {
+                // Look up the module in the module registry.
+                let module =
+                    module_by_name(module_name).unwrap_or_else(|| {
+                        panic!("module `{module_name}` not found")
+                    });
 
-        for module_name in ctx.compiled_rules.imports() {
-            // Look up the module in the module registry.
-            let module = module_by_name(module_name)
-                .unwrap_or_else(|| panic!("module `{module_name}` not found"));
+                let module_root_descriptor = module.root_descriptor();
+                let root_struct_name = module_root_descriptor.full_name();
 
-            let module_root_descriptor = module.root_descriptor();
-            let root_struct_name = module_root_descriptor.full_name();
+                let module_output;
+                // If the user already provided some output for the module by
+                // calling `Scanner::set_module_output`, use that output. If not,
+                // call the module's main function (if the module has a main
+                // function) for getting its output.
+                if let Some(output) =
+                    ctx.user_provided_module_outputs.remove(root_struct_name)
+                {
+                    module_output = Some(output);
+                } else if let Some(main_res) =
+                    module.main_fn(&mut mod_ctx, data.as_ref())
+                {
+                    let output =
+                        main_res.map_err(|err| ScanError::ModuleError {
+                            module: module_name.to_string(),
+                            err,
+                        })?;
 
-            let module_output;
-            // If the user already provided some output for the module by
-            // calling `Scanner::set_module_output`, use that output. If not,
-            // call the module's main function (if the module has a main
-            // function) for getting its output.
-            if let Some(output) =
-                ctx.user_provided_module_outputs.remove(root_struct_name)
-            {
-                module_output = Some(output);
-            } else if let Some(main_res) = module.main_fn(&mut mod_ctx, data) {
-                let output =
-                    main_res.map_err(|err| ScanError::ModuleError {
-                        module: module_name.to_string(),
-                        err,
-                    })?;
+                    // Make sure that the module is returning a protobuf message of
+                    // the expected type.
+                    debug_assert_eq!(
+                        output.descriptor_dyn().full_name(),
+                        root_struct_name,
+                        "main function of module `{}` must return `{}`, but returned `{}`",
+                        module_name,
+                        root_struct_name,
+                        output.descriptor_dyn().full_name(),
+                    );
 
-                // Make sure that the module is returning a protobuf message of
-                // the expected type.
-                debug_assert_eq!(
-                    output.descriptor_dyn().full_name(),
-                    root_struct_name,
-                    "main function of module `{}` must return `{}`, but returned `{}`",
-                    module_name,
-                    root_struct_name,
-                    output.descriptor_dyn().full_name(),
+                    // Make sure that the module is returning a protobuf message
+                    // where all required fields are initialized. This only applies
+                    // to proto2, proto3 doesn't have "required" fields, all fields
+                    // are optional.
+                    debug_assert!(
+                        output.is_initialized_dyn(),
+                        "module `{}` returned a protobuf `{}` where some required fields are not initialized ",
+                        module_name,
+                        root_struct_name
+                    );
+
+                    module_output = Some(output);
+                } else {
+                    module_output = None;
+                }
+
+                // When constant folding is enabled we don't need to generate
+                // structure fields for enums. This is because during the
+                // optimization process symbols like MyEnum.ENUM_ITEM are resolved
+                // to their constant values at compile time. In other words, the
+                // compiler determines that MyEnum.ENUM_ITEM is equal to some value
+                // X, and uses that value in the generated code.
+                //
+                // However, without constant folding, enums are treated as any
+                // other field in a struct, and their values are determined at scan
+                // time. For that reason these fields must be generated for enums
+                // when constant folding is disabled.
+                let generate_fields_for_enums =
+                    !cfg!(feature = "constant-folding");
+
+                let module_struct = Struct::from_proto_descriptor_and_msg(
+                    &module_root_descriptor,
+                    module_output.as_deref(),
+                    generate_fields_for_enums,
+                    false,
                 );
 
-                // Make sure that the module is returning a protobuf message
-                // where all required fields are initialized. This only applies
-                // to proto2, proto3 doesn't have "required" fields, all fields
-                // are optional.
-                debug_assert!(
-                    output.is_initialized_dyn(),
-                    "module `{}` returned a protobuf `{}` where some required fields are not initialized ",
-                    module_name,
-                    root_struct_name
-                );
+                if let Some(module_output) = module_output {
+                    ctx.module_outputs
+                        .insert(root_struct_name.to_string(), module_output);
+                }
 
-                module_output = Some(output);
-            } else {
-                module_output = None;
+                // The data structure obtained from the module is added to the
+                // root structure. Any data from previous scans will be replaced
+                // with the new data structure.
+                ctx.root_struct
+                    .add_field(module_name, TypeValue::Struct(module_struct));
             }
 
-            // When constant folding is enabled we don't need to generate
-            // structure fields for enums. This is because during the
-            // optimization process symbols like MyEnum.ENUM_ITEM are resolved
-            // to their constant values at compile time. In other words, the
-            // compiler determines that MyEnum.ENUM_ITEM is equal to some value
-            // X, and uses that value in the generated code.
-            //
-            // However, without constant folding, enums are treated as any
-            // other field in a struct, and their values are determined at scan
-            // time. For that reason these fields must be generated for enums
-            // when constant folding is disabled.
-            let generate_fields_for_enums =
-                !cfg!(feature = "constant-folding");
-
-            let module_struct = Struct::from_proto_descriptor_and_msg(
-                &module_root_descriptor,
-                module_output.as_deref(),
-                generate_fields_for_enums,
-                false,
-            );
-
-            if let Some(module_output) = module_output {
-                ctx.module_outputs
-                    .insert(root_struct_name.to_string(), module_output);
+            // Hand any state stored by module `main` functions to `ScanContext` so
+            // exported functions can access it while evaluating conditions.
+            if !mod_ctx.module_state.is_empty() {
+                *ctx.module_state.get_mut() = mod_ctx.module_state;
             }
 
-            // The data structure obtained from the module is added to the
-            // root structure. Any data from previous scans will be replaced
-            // with the new data structure.
-            ctx.root_struct
-                .add_field(module_name, TypeValue::Struct(module_struct));
-        }
+            // The user provided module outputs are not needed anymore. Let's
+            // clear any remaining entry in the hash map (which can happen if
+            // the user has set outputs for modules that are not even imported
+            // by the rules.
+            ctx.user_provided_module_outputs.clear();
 
-        // Hand any state stored by module `main` functions to `ScanContext` so
-        // exported functions can access it while evaluating conditions.
-        if !mod_ctx.module_state.is_empty() {
-            *ctx.module_state.get_mut() = mod_ctx.module_state;
+            // Indicate that the scanner is currently scanning the given data.
+            ctx.scan_state = ScanState::ScanningData(data);
         }
-
-        // The user provided module outputs are not needed anymore. Let's
-        // clear any remaining entry in the hash map (which can happen if
-        // the user has set outputs for modules that are not even imported
-        // by the rules.
-        ctx.user_provided_module_outputs.clear();
 
         // Clear the flag that indicates that the search phase was done.
-        ctx.set_pattern_search_done(false);
+        self.set_pattern_search_done(false);
 
         // Evaluate the conditions of every rule, this will call
         // `ScanContext::search_for_patterns` if necessary.
-        ctx.eval_conditions()?;
+        if let Err(err) = self.eval_conditions() {
+            self.ctx_mut().scan_state = ScanState::Idle;
+            return Err(err);
+        }
 
-        let data = match ctx.scan_state.take() {
-            ScanState::ScanningData(data) => data,
-            _ => unreachable!(),
-        };
+        {
+            let ctx = self.ctx_mut();
 
-        ctx.scan_state = ScanState::Finished(DataSnippets::SingleBlock(data));
+            let data = match ctx.scan_state.take() {
+                ScanState::ScanningData(data) => data,
+                _ => unreachable!(),
+            };
 
-        Ok(ScanResults::new(ctx))
+            ctx.scan_state =
+                ScanState::Finished(DataSnippets::SingleBlock(data));
+        }
+
+        Ok(ScanResults::new(self))
     }
 }
 
@@ -863,7 +1168,7 @@ impl DataSnippets<'_> {
 ///
 /// Allows iterating over both the matching and non-matching rules.
 pub struct ScanResults<'a, 'r> {
-    ctx: &'a ScanContext<'r, 'a>,
+    scanner: &'a Scanner<'r>,
 }
 
 impl Debug for ScanResults<'_, '_> {
@@ -873,19 +1178,19 @@ impl Debug for ScanResults<'_, '_> {
 }
 
 impl<'a, 'r> ScanResults<'a, 'r> {
-    fn new(ctx: &'a ScanContext<'r, 'a>) -> Self {
-        Self { ctx }
+    fn new(scanner: &'a Scanner<'r>) -> Self {
+        Self { scanner }
     }
 
     /// Returns an iterator that yields the matching rules in arbitrary order.
     pub fn matching_rules(&self) -> MatchingRules<'_, 'r> {
-        MatchingRules::new(self.ctx)
+        MatchingRules::new(self.scanner.ctx())
     }
 
     /// Returns an iterator that yields the non-matching rules in arbitrary
     /// order.
     pub fn non_matching_rules(&self) -> NonMatchingRules<'_, 'r> {
-        NonMatchingRules::new(self.ctx)
+        NonMatchingRules::new(self.scanner.ctx(), self.scanner.rules_bitmap())
     }
 
     /// Returns the protobuf produced by a YARA module after processing the
@@ -900,7 +1205,8 @@ impl<'a, 'r> ScanResults<'a, 'r> {
         let module_descriptor =
             module_by_name(module_name).map(|m| m.root_descriptor())?;
         let module_output = self
-            .ctx
+            .scanner
+            .ctx()
             .module_outputs
             .get(module_descriptor.full_name())?
             .as_ref();
@@ -912,7 +1218,7 @@ impl<'a, 'r> ScanResults<'a, 'r> {
     ///
     /// Only returns the modules that produced some output.
     pub fn module_outputs(&self) -> ModuleOutputs<'a, 'r> {
-        ModuleOutputs::new(self.ctx)
+        ModuleOutputs::new(self.scanner.ctx())
     }
 }
 
@@ -994,9 +1300,10 @@ pub struct NonMatchingRules<'a, 'r> {
 }
 
 impl<'a, 'r> NonMatchingRules<'a, 'r> {
-    fn new(ctx: &'a ScanContext<'r, 'a>) -> Self {
-        let matching_rules_bitmap = ctx.wasm.rules_bitmap();
-
+    fn new(
+        ctx: &'a ScanContext<'r, 'a>,
+        matching_rules_bitmap: &'a BitSlice<u8, Lsb0>,
+    ) -> Self {
         // The number of non-matching private rules is computed from the
         // total number of private rules, because the scanner doesn't track
         // every rule that doesn't match (only global ones, and all of them
