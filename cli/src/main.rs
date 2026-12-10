@@ -27,7 +27,7 @@ const APP_HELP_TEMPLATE: &str = r#"YARA-X {version}, the pattern matching swiss 
 "#;
 
 const EXIT_ERROR: i32 = 1;
-pub(crate) const EXIT_TIMEOUT: i32 = 124;
+const EXIT_TIMEOUT: i32 = 124;
 const CONFIG_FILE: &str = ".yara-x.toml";
 
 fn main() -> anyhow::Result<()> {
