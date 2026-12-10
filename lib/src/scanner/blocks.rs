@@ -246,8 +246,9 @@ impl<'r> Scanner<'r> {
         // `finish` is called without scanning any blocks (e.g. an empty
         // stream).
         ctx.set_pattern_search_done(true);
-        ctx.eval_conditions()?;
+        self.ctx.eval_conditions()?;
 
+        let ctx = self.ctx.get_mut();
         ctx.scan_state =
             ScanState::Finished(DataSnippets::MultiBlock(snippets));
 

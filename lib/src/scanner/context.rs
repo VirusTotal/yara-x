@@ -6,7 +6,7 @@ use std::mem::transmute;
 #[cfg(feature = "rules-profiling")]
 use std::ops::AddAssign;
 use std::ops::ControlFlow;
-use std::ops::{Deref, Range, RangeInclusive};
+use std::ops::{Range, RangeInclusive};
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -535,104 +535,6 @@ impl ScanContext<'_, '_> {
     #[inline]
     pub(crate) fn deadline_reached(&self) -> bool {
         self.tracker.deadline_reached()
-    }
-
-    /// Invokes the main function, which evaluates the rules' conditions. It
-    /// calls ScanContext::search_for_patterns (which does the Aho-Corasick
-    /// scanning) only if necessary.
-    ///
-    /// This will return [ScanError::Timeout], if a timeout occurs while
-    /// searching for patterns or evaluating the conditions.
-    pub(crate) fn eval_conditions(&mut self) -> Result<(), ScanError> {
-        // Save the time in which the evaluation started.
-        #[cfg(feature = "rules-profiling")]
-        {
-            self.rule_execution_start_time = self.clock.raw();
-        }
-        // Invoke the main function, which evaluates the rules' conditions. It
-        // calls ScanContext::search_for_patterns (which does the Aho-Corasick
-        // scanning) only if necessary.
-        //
-        // This will return Err(ScanError::Timeout), when the scan timeout is
-        // reached while WASM code is being executed.
-        let store = self.wasm_store_mut();
-        let eval_result =
-            self.wasm.main_func.as_ref().unwrap().call(store, ());
-
-        #[cfg(feature = "rules-profiling")]
-        if eval_result.is_err() {
-            // If a timeout occurs, the methods `ctx.track_rule_no_match` or
-            // `ctx.track_rule_match` may not be invoked for the currently
-            // executing rule. This means that the time spent within that rule
-            // has not been recorded yet, so we need to update it here.
-            //
-            // The ID of the rule that was running during the timeout can be
-            // determined as the one immediately following the last executed
-            // rule, based on the assumption that rules are processed in a
-            // strictly ascending ID order.
-            //
-            // Additionally, if the timeout happens after `ctx.last_executed_rule`
-            // has been updated with the last rule ID, we might end up calling
-            // `update_time_spent_in_rule` with an ID that is off by one.
-            // However, this function is designed to handle such cases
-            // gracefully.
-            self.update_time_spent_in_rule(
-                self.last_executed_rule
-                    .map_or(RuleId::from(0), |rule_id| rule_id.next()),
-            );
-        }
-
-        #[cfg(all(feature = "rules-profiling", feature = "logging"))]
-        {
-            let most_expensive_rules = self.slowest_rules(10);
-            if !most_expensive_rules.is_empty() {
-                log::info!("Most expensive rules:");
-                for profiling_data in most_expensive_rules {
-                    log::info!("+ namespace: {}", profiling_data.namespace);
-                    log::info!("  rule: {}", profiling_data.rule);
-                    log::info!(
-                        "  pattern matching time: {:?}",
-                        profiling_data.pattern_matching_time
-                    );
-                    log::info!(
-                        "  condition execution time: {:?}",
-                        profiling_data.condition_exec_time
-                    );
-                }
-            }
-        }
-
-        // `matching_rules` must be empty at this point. Matching rules were
-        // being tracked by the `matching_rules_per_ns` map, but we are about
-        // to move them to `matching_rules` while leaving the map empty.
-        assert!(self.matching_rules.is_empty());
-
-        // Move the matching rules to the `matching_rules` vector, leaving the
-        // `matching_rules_per_ns` map empty.
-        for rules in self.matching_rules_per_ns.values_mut() {
-            for rule_id in rules.drain(0..) {
-                self.matching_rules.push(rule_id);
-            }
-        }
-
-        // The WASM code that evaluates the conditions returns
-        // `ScanError::Timeout` if a timeout occurs during its execution.
-        // However, a timeout may also happen while `search_for_patterns`
-        // is running. In that case, the function returns `Ok(0)` but the
-        // scan state is updated to `ScanState::Timeout`.
-        match eval_result {
-            Ok(0) => match self.scan_state {
-                ScanState::Timeout => Err(ScanError::Timeout),
-                _ => Ok(()),
-            },
-            Ok(v) => panic!("WASM main returned: {v}"),
-            Err(err) if err.is::<ScanError>() => {
-                Err(err.downcast::<ScanError>().unwrap())
-            }
-            Err(err) => panic!(
-                "unexpected error while executing WASM main function: {err}"
-            ),
-        }
     }
 
     /// Resets the scan context to its initial state, making it ready for
@@ -2648,9 +2550,11 @@ impl<'r> PinnedScanContext<'r> {
         ));
 
         // Initialize the ScanContext.wasm.store pointer that was initially
-        // dangling.
-        wasm_store.data_mut().wasm.store =
-            NonNull::from(wasm_store.as_ref().deref());
+        // dangling. Derive it from a mutable reference because `WasmState`
+        // mutates the store through this pointer.
+        let store_ptr =
+            NonNull::from(unsafe { wasm_store.as_mut().get_unchecked_mut() });
+        wasm_store.data_mut().wasm.store = store_ptr;
 
         // Instantiate the module. This takes the wasm code provided by the
         // `wasm_mod` function and links its imported functions with the
@@ -2746,6 +2650,113 @@ impl<'r> PinnedScanContext<'r> {
                 &mut ScanContext<'static, 'static>,
                 &mut ScanContext<'r, 'd>,
             >(self.store.data_mut())
+        }
+    }
+
+    /// Invokes the main function, which evaluates the rules' conditions. It
+    /// calls `ScanContext::search_for_patterns` (which does the Aho-Corasick
+    /// scanning) only if necessary.
+    ///
+    /// Implemented on [`PinnedScanContext`] rather than [`ScanContext`] so
+    /// that no `&mut ScanContext` is held across the WASM call while host
+    /// callbacks obtain their own `&mut ScanContext` from `wasmtime::Caller`.
+    ///
+    /// This will return [ScanError::Timeout], if a timeout occurs while
+    /// searching for patterns or evaluating the conditions.
+    pub(crate) fn eval_conditions(&mut self) -> Result<(), ScanError> {
+        let store = unsafe { self.store.as_mut().get_unchecked_mut() };
+
+        // Save the time in which the evaluation started.
+        #[cfg(feature = "rules-profiling")]
+        {
+            let ctx = store.data_mut();
+            ctx.rule_execution_start_time = ctx.clock.raw();
+        }
+
+        // Invoke the main function, which evaluates the rules' conditions. It
+        // calls ScanContext::search_for_patterns (which does the Aho-Corasick
+        // scanning) only if necessary.
+        //
+        // This will return Err(ScanError::Timeout), when the scan timeout is
+        // reached while WASM code is being executed.
+        let main_func = store.data().wasm.main_func.clone().unwrap();
+        let eval_result = main_func.call(&mut *store, ());
+
+        let ctx = store.data_mut();
+
+        #[cfg(feature = "rules-profiling")]
+        if eval_result.is_err() {
+            // If a timeout occurs, the methods `ctx.track_rule_no_match` or
+            // `ctx.track_rule_match` may not be invoked for the currently
+            // executing rule. This means that the time spent within that rule
+            // has not been recorded yet, so we need to update it here.
+            //
+            // The ID of the rule that was running during the timeout can be
+            // determined as the one immediately following the last executed
+            // rule, based on the assumption that rules are processed in a
+            // strictly ascending ID order.
+            //
+            // Additionally, if the timeout happens after `ctx.last_executed_rule`
+            // has been updated with the last rule ID, we might end up calling
+            // `update_time_spent_in_rule` with an ID that is off by one.
+            // However, this function is designed to handle such cases
+            // gracefully.
+            ctx.update_time_spent_in_rule(
+                ctx.last_executed_rule
+                    .map_or(RuleId::from(0), |rule_id| rule_id.next()),
+            );
+        }
+
+        #[cfg(all(feature = "rules-profiling", feature = "logging"))]
+        {
+            let most_expensive_rules = ctx.slowest_rules(10);
+            if !most_expensive_rules.is_empty() {
+                log::info!("Most expensive rules:");
+                for profiling_data in most_expensive_rules {
+                    log::info!("+ namespace: {}", profiling_data.namespace);
+                    log::info!("  rule: {}", profiling_data.rule);
+                    log::info!(
+                        "  pattern matching time: {:?}",
+                        profiling_data.pattern_matching_time
+                    );
+                    log::info!(
+                        "  condition execution time: {:?}",
+                        profiling_data.condition_exec_time
+                    );
+                }
+            }
+        }
+
+        // `matching_rules` must be empty at this point. Matching rules were
+        // being tracked by the `matching_rules_per_ns` map, but we are about
+        // to move them to `matching_rules` while leaving the map empty.
+        assert!(ctx.matching_rules.is_empty());
+
+        // Move the matching rules to the `matching_rules` vector, leaving the
+        // `matching_rules_per_ns` map empty.
+        for rules in ctx.matching_rules_per_ns.values_mut() {
+            for rule_id in rules.drain(0..) {
+                ctx.matching_rules.push(rule_id);
+            }
+        }
+
+        // The WASM code that evaluates the conditions returns
+        // `ScanError::Timeout` if a timeout occurs during its execution.
+        // However, a timeout may also happen while `search_for_patterns`
+        // is running. In that case, the function returns `Ok(0)` but the
+        // scan state is updated to `ScanState::Timeout`.
+        match eval_result {
+            Ok(0) => match ctx.scan_state {
+                ScanState::Timeout => Err(ScanError::Timeout),
+                _ => Ok(()),
+            },
+            Ok(v) => panic!("WASM main returned: {v}"),
+            Err(err) if err.is::<ScanError>() => {
+                Err(err.downcast::<ScanError>().unwrap())
+            }
+            Err(err) => panic!(
+                "unexpected error while executing WASM main function: {err}"
+            ),
         }
     }
 }

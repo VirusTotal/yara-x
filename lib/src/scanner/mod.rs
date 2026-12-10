@@ -757,8 +757,9 @@ impl<'r> Scanner<'r> {
 
         // Evaluate the conditions of every rule, this will call
         // `ScanContext::search_for_patterns` if necessary.
-        ctx.eval_conditions()?;
+        self.ctx.eval_conditions()?;
 
+        let ctx = self.ctx.get_mut();
         let data = match ctx.scan_state.take() {
             ScanState::ScanningData(data) => data,
             _ => unreachable!(),
