@@ -372,7 +372,7 @@ impl ScanContext<'_, '_> {
 
     /// Returns true if the regular expression identified by the given
     /// [`RegExpId`] matches `haystack`.
-    pub(crate) fn regexp_matches(
+    pub fn regexp_matches(
         &self,
         regexp_id: RegExpId,
         haystack: &[u8],
