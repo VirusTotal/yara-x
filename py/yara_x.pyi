@@ -1,8 +1,13 @@
 import collections
+import sys
 
 from typing import Any, Dict, BinaryIO, TextIO, Optional, Tuple, final, List
-from typing_extensions import Buffer
 from enum import Enum
+
+if sys.version_info >= (3, 12):
+    from collections.abc import Buffer
+else:
+    from typing_extensions import Buffer
 
 class CompileError(Exception):
     r"""
@@ -612,7 +617,7 @@ class Module:
     def __new__(cls, name: str) -> Module:
         r"""Creates a new [`Module`] with the given name, which must be a valid YARA-X module name."""
         ...
-    def invoke(self, data: str) -> Any:
+    def invoke(self, data: Buffer) -> Any:
         r"""Parse the data and collect module metadata."""
         ...
 

@@ -536,8 +536,15 @@ def test_module():
   # We aren't interested in testing the actual parsing functionality of the
   # module as that is covered in module tests. Instead we just want to make sure
   # we get a dict object back, and we can do that by passing non-PE data.
-  result = yara_x.Module('PE').invoke(b'ERS')
-  assert isinstance(result, dict)
+  module = yara_x.Module('PE')
+  for data in [b'ERS', bytearray(b'ERS'), memoryview(b'ERS')]:
+    result = module.invoke(data)
+    assert isinstance(result, dict)
+
+  with pytest.raises(BufferError):
+    module.invoke(memoryview(b'ERS')[::2])
+  with pytest.raises(TypeError):
+    module.invoke('ERS')
 
 
 def test_compiler_disables_includes():
@@ -760,10 +767,14 @@ def test_scan_buffers(tmp_path):
   path = tmp_path / 'data'
   path.write_bytes(b'xxfooxx')
 
+  class BytesSubclass(bytes):
+    pass
+
   with path.open('rb') as f, \
       mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
     for data in [
         b'xxfooxx',
+        BytesSubclass(b'xxfooxx'),
         bytearray(b'xxfooxx'),
         memoryview(b'xxfooxx'),
         memoryview(b'xxfooxx')[2:5],
@@ -773,7 +784,9 @@ def test_scan_buffers(tmp_path):
       assert len(rules.scan(data).matching_rules) == 1
       assert len(scanner.scan(data).matching_rules) == 1
 
-  assert len(scanner.scan(bytearray()).matching_rules) == 0
+  for empty in [b'', bytearray(), memoryview(b'')]:
+    assert len(rules.scan(empty).matching_rules) == 0
+    assert len(scanner.scan(empty).matching_rules) == 0
 
   # Non-contiguous buffers, and buffers with items larger than one byte, are
   # not accepted.
