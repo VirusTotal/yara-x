@@ -859,6 +859,63 @@ fn timeout_with_pending_files() {
         );
 }
 
+// When one worker thread hits the timeout while other workers are still
+// scanning files that match rules or emit console logs, the output channel
+// must stay open until all workers finish so they don't panic on send().
+#[test]
+fn timeout_with_concurrent_matches() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let slow_file = temp_dir.child("slow.file");
+    let match_file = temp_dir.child("match.file");
+    let scan_list = temp_dir.child("list.txt");
+
+    rules_file
+        .write_str(
+            r#"
+            import "console"
+            rule slow {
+                strings:
+                    $s = "slow"
+                condition:
+                    $s and for all i in (0..9223372036854775806) : (i >= 0)
+            }
+            rule fast_match {
+                strings:
+                    $m = "match"
+                condition:
+                    $m and for all i in (0..2000000) : (i >= 0) and console.log("hit")
+            }
+            "#,
+        )
+        .unwrap();
+
+    slow_file.write_str("slow").unwrap();
+    match_file.write_str("match").unwrap();
+
+    let mut list = format!("{}\n", slow_file.path().display());
+    for _ in 0..10000 {
+        list.push_str(&format!("{}\n", match_file.path().display()));
+    }
+    scan_list.write_str(&list).unwrap();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--scan-list")
+        .arg("--timeout=1")
+        .arg("--threads=4")
+        .arg(rules_file.path())
+        .arg(scan_list.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("fast_match"))
+        .stderr(
+            predicate::str::contains("timeout")
+                .and(predicate::str::contains("panicked").not()),
+        );
+}
+
 // Regression test for https://github.com/VirusTotal/yara-x/issues/785.
 //
 // When `yr scan` runs in an interactive terminal (both `stdout` and `stderr`

@@ -279,8 +279,6 @@ pub fn exec_check(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
         },
         // Finalization
         |_, _| {},
-        // Walk done
-        |_| {},
         // Error handling
         |err, output| {
             let _ = output.send(Message::Error(format!(

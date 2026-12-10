@@ -451,8 +451,6 @@ pub fn exec_scan(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
                 }
             }
         },
-        // Walk done.
-        |output| output_handler.on_done(output),
         // Error handler
         |err, output| {
             let error = err.to_string();
@@ -478,6 +476,8 @@ pub fn exec_scan(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
         },
     )
         .unwrap();
+
+    output_handler.on_done();
 
     #[cfg(feature = "rules-profiling")]
     if profiling {
@@ -738,7 +738,7 @@ mod output_handler {
             output: &Sender<Message>,
         ) -> bool;
         /// Called when the last file has been scanned.
-        fn on_done(&self, _output: &Sender<Message>);
+        fn on_done(&self) {}
     }
 
     pub(super) struct TextOutputHandler {
@@ -921,10 +921,6 @@ mod output_handler {
 
             result
         }
-
-        fn on_done(&self, _output: &Sender<Message>) {
-            // Nothing to do here.
-        }
     }
 
     pub(super) struct NdjsonOutputHandler {
@@ -983,10 +979,6 @@ mod output_handler {
             output.send(Message::Info(line)).unwrap();
 
             true
-        }
-
-        fn on_done(&self, _output: &Sender<Message>) {
-            // Nothing to do here.
         }
     }
 
@@ -1165,7 +1157,7 @@ mod output_handler {
             true
         }
 
-        fn on_done(&self, output: &Sender<Message>) {
+        fn on_done(&self) {
             let matches = {
                 let mut lock = self.output_buffer.lock().unwrap();
                 std::mem::take(&mut *lock)
@@ -1203,7 +1195,7 @@ mod output_handler {
             }
             .expect("Derived Serialize impl should never fail");
 
-            output.send(Message::Info(rendered_json)).unwrap();
+            println!("{rendered_json}");
         }
     }
 }
