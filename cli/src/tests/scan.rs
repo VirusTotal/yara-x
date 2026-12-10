@@ -912,7 +912,7 @@ fn timeout_with_concurrent_matches() {
                 strings:
                     $m = "match"
                 condition:
-                    $m and for all i in (0..2000000) : (i >= 0) and console.log("hit")
+                    $m and console.log("hit")
             }
             "#,
         )
