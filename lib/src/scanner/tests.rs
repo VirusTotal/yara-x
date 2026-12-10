@@ -1450,6 +1450,10 @@ fn test_teddy_scan_timeout() {
 
     let err = scanner.scan(&data).unwrap_err();
     assert_eq!(err.to_string(), "timeout");
+    assert!(matches!(
+        scanner.ctx().scan_state,
+        crate::scanner::ScanState::Idle
+    ));
 }
 
 #[test]
@@ -1480,6 +1484,10 @@ fn test_host_calls_scan_timeout() {
 
     let err = scanner.scan(&data).unwrap_err();
     assert_eq!(err.to_string(), "timeout");
+    assert!(matches!(
+        scanner.ctx().scan_state,
+        crate::scanner::ScanState::Idle
+    ));
 }
 
 #[test]
@@ -1575,7 +1583,7 @@ fn map_keys_are_not_copied_on_each_iteration() {
 
     // Iterating string-keyed maps must reuse each key's stored `Rc<BString>`
     // instead of inserting a fresh copy into `runtime_objects` per iteration.
-    assert!(scanner.ctx.get_mut().runtime_objects.len() < 20);
+    assert!(scanner.ctx_mut().runtime_objects.len() < 20);
 }
 
 #[test]

@@ -5,7 +5,6 @@
 //! browser runtime can stay focused on the host `WebAssembly` integration.
 
 use std::marker::PhantomData;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -68,9 +67,6 @@ pub(crate) trait RuntimeBackend:
         instance: &Self::InstanceInner,
         name: &str,
     ) -> Result<usize>;
-
-    /// Returns the current value for the global identified by `id`.
-    fn get_global(runtime: &mut Self::RuntimeState, id: usize) -> Val;
 
     /// Updates the global identified by `id`.
     fn set_global(
@@ -161,8 +157,10 @@ pub(crate) trait AsContextMut: AsContext {
 /// parameter `T`, typically `ScanContext`), and registers any
 /// instantiated globals, memories, or callbacks needed by the backend.
 pub(crate) struct Store<T, B: RuntimeBackend> {
-    /// User data associated with the store (e.g., `ScanContext`).
-    data: T,
+    /// User data associated with the store (e.g., `ScanContext`), heap-boxed
+    /// to keep `Store` (and `Scanner`) small on the stack like Wasmtime's
+    /// `Store<T>`.
+    data: Box<T>,
     /// Backend-specific runtime state (e.g., references to browser memory
     /// structures).
     pub(crate) runtime: B::RuntimeState,
@@ -174,7 +172,7 @@ impl<T, B: RuntimeBackend> Store<T, B> {
     /// Creates a new store associated with `engine`.
     pub fn new(engine: &Engine, data: T) -> Self {
         Self {
-            data,
+            data: Box::new(data),
             runtime: B::RuntimeState::default(),
             _engine: engine.clone(),
             _backend: PhantomData,
@@ -250,23 +248,6 @@ impl<T, B: RuntimeBackend> AsContext for &mut Store<T, B> {
 impl<T, B: RuntimeBackend> AsContextMut for &mut Store<T, B> {
     fn as_context_mut(&mut self) -> StoreContextMut<'_, T, B> {
         self
-    }
-}
-
-impl<T, B: RuntimeBackend> AsContext for Pin<Box<Store<T, B>>> {
-    type Data = T;
-    type Backend = B;
-
-    fn as_context(&self) -> StoreContext<'_, T, B> {
-        self.as_ref().get_ref()
-    }
-}
-
-impl<T, B: RuntimeBackend> AsContextMut for Pin<Box<Store<T, B>>> {
-    fn as_context_mut(&mut self) -> StoreContextMut<'_, T, B> {
-        // SAFETY: `Store<T, B>` is not self-referential, and callers rely on
-        // mutable access to the pinned store.
-        unsafe { self.as_mut().get_unchecked_mut() }
     }
 }
 
@@ -613,31 +594,9 @@ pub(crate) enum Val {
     I32(i32),
     /// A 64-bit integer.
     I64(i64),
-    /// Raw bits for a 32-bit floating-point value.
-    F32(u32),
-    /// Raw bits for a 64-bit floating-point value.
-    F64(u64),
-}
-
-impl Val {
-    /// Returns the value as an `i64`, if applicable.
-    pub fn i64(self) -> Option<i64> {
-        match self {
-            Self::I64(v) => Some(v),
-            _ => None,
-        }
-    }
 }
 
 impl Global {
-    /// Returns the current value of the global.
-    pub fn get<T, B: RuntimeBackend>(
-        &self,
-        store: StoreContextMut<'_, T, B>,
-    ) -> Val {
-        B::get_global(&mut store.runtime, self.id)
-    }
-
     /// Updates the value stored in the global.
     pub fn set<T, B: RuntimeBackend>(
         &self,
@@ -657,12 +616,13 @@ impl Memory {
         B::memory_data(&store.runtime, self.id)
     }
 
-    /// Returns mutable access to the memory contents.
-    pub fn data_mut<'a, T, B: RuntimeBackend>(
+    /// Returns mutable access to both the memory contents and the store's user
+    /// data simultaneously.
+    pub fn data_and_store_mut<'a, T, B: RuntimeBackend>(
         &self,
         store: StoreContextMut<'a, T, B>,
-    ) -> &'a mut [u8] {
-        B::memory_data_mut(&mut store.runtime, self.id)
+    ) -> (&'a mut [u8], &'a mut T) {
+        (B::memory_data_mut(&mut store.runtime, self.id), &mut store.data)
     }
 
     /// Returns a raw pointer to the memory contents.
@@ -791,15 +751,5 @@ impl<B: RuntimeBackend> TypedFunc<(), i32, B> {
         _params: (),
     ) -> Result<i32> {
         B::typed_func_call_i32(store, &self.inner)
-    }
-}
-
-/// Returns the zero value for `ty`.
-pub(crate) fn default_val(ty: ValType) -> Val {
-    match ty {
-        ValType::I32 => Val::I32(0),
-        ValType::I64 => Val::I64(0),
-        ValType::F32 => Val::F32(0),
-        ValType::F64 => Val::F64(0),
     }
 }

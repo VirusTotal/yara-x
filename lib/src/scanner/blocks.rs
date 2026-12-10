@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::errors::VariableError;
 use crate::scanner::DataSnippets;
-use crate::scanner::context::{PinnedScanContext, ScanState};
+use crate::scanner::context::ScanState;
 use crate::{Rules, ScanError, ScanResults, Variable};
 
 /// Scans data in blocks
@@ -80,7 +80,7 @@ use crate::{Rules, ScanError, ScanResults, Variable};
 /// the scanner may try to verify this consistency, but only when some pattern
 /// matches in the overlapping region.
 pub struct Scanner<'r> {
-    ctx: PinnedScanContext<'r>,
+    scanner: crate::Scanner<'r>,
     needs_reset: bool,
     snippets: BTreeMap<usize, Vec<u8>>,
 }
@@ -89,7 +89,7 @@ impl<'r> Scanner<'r> {
     /// Creates a new block scanner.
     pub fn new(rules: &'r Rules) -> Scanner<'r> {
         Scanner {
-            ctx: PinnedScanContext::new(rules),
+            scanner: crate::Scanner::new(rules),
             needs_reset: true,
             snippets: BTreeMap::new(),
         }
@@ -102,7 +102,7 @@ impl<'r> Scanner<'r> {
     /// match context size is 0, which means that [`crate::Match::data_with_context`]
     /// will return exactly the same data as [`crate::Match::data`].
     pub fn match_context_size(&mut self, size: usize) -> &mut Self {
-        self.ctx.get_mut().match_context_size = size;
+        self.scanner.match_context_size(size);
         self
     }
 }
@@ -135,7 +135,7 @@ impl<'r> Scanner<'r> {
         // block after the scanner has been created, or when a previous scan
         // has finished and the scanner is going to be reused.
         if self.needs_reset {
-            self.ctx.get_mut().reset();
+            self.scanner.reset();
             self.needs_reset = false;
         }
         // Even when the scanner is not reset, we must clear unconfirmed matches
@@ -154,15 +154,14 @@ impl<'r> Scanner<'r> {
         // cannot span blocks. To maintain a simple, uniform rule — that matches
         // never cross block boundaries — we clear all unconfirmed matches here.
         else {
-            self.ctx.get_mut().tracker.unconfirmed_matches.clear();
+            self.scanner.ctx_mut().tracker.unconfirmed_matches.clear();
         }
 
-        let ctx = self.ctx.get_mut();
+        let ctx = self.scanner.ctx_mut();
 
         ctx.tracker.block_matches.get_or_insert_with(Vec::new).clear();
         ctx.scan_state = ScanState::ScanningBlock((base, data));
 
-        ctx.set_pattern_search_done(false);
         let search_res = ctx.search_for_patterns();
         ctx.scan_state = ScanState::Idle;
         search_res?;
@@ -228,7 +227,7 @@ impl<'r> Scanner<'r> {
     /// conditions of the YARA rules and produces the final scan results.
     pub fn finish(&mut self) -> Result<ScanResults<'_, 'r>, ScanError> {
         if self.needs_reset {
-            self.ctx.get_mut().reset();
+            self.scanner.reset();
         }
 
         self.needs_reset = true;
@@ -238,20 +237,22 @@ impl<'r> Scanner<'r> {
         // immediately rather than retained and leaked into the next scan.
         let snippets = mem::take(&mut self.snippets);
 
-        let ctx = self.ctx.get_mut();
+        // Copy any pattern matches found across the scanned blocks into WASM
+        // linear memory before evaluating rule conditions.
+        self.scanner.sync_patterns_bitmap();
 
         // In block scanning mode patterns are searched as each block is
         // scanned, never lazily during condition evaluation because block data
         // is no longer available here. Ensure the flag is set even when
         // `finish` is called without scanning any blocks (e.g. an empty
         // stream).
-        ctx.set_pattern_search_done(true);
-        ctx.eval_conditions()?;
+        self.scanner.set_pattern_search_done(true);
+        self.scanner.eval_conditions()?;
 
-        ctx.scan_state =
+        self.scanner.ctx_mut().scan_state =
             ScanState::Finished(DataSnippets::MultiBlock(snippets));
 
-        Ok(ScanResults::new(ctx))
+        Ok(ScanResults::new(&self.scanner))
     }
 
     /// Sets the value of a global variable.
@@ -270,7 +271,7 @@ impl<'r> Scanner<'r> {
     where
         VariableError: From<<T as TryInto<Variable>>::Error>,
     {
-        self.ctx.get_mut().set_global(ident, value)?;
+        self.scanner.set_global(ident, value)?;
         Ok(self)
     }
 
@@ -283,7 +284,7 @@ impl<'r> Scanner<'r> {
     /// the scanner could potentially continue running for a longer period than
     /// the specified timeout.
     pub fn set_timeout(&mut self, timeout: Duration) -> &mut Self {
-        self.ctx.get_mut().set_timeout(timeout);
+        self.scanner.set_timeout(timeout);
         self
     }
 
@@ -292,7 +293,7 @@ impl<'r> Scanner<'r> {
     /// When some pattern reaches the maximum number of patterns it won't
     /// produce more matches.
     pub fn max_matches_per_pattern(&mut self, n: usize) -> &mut Self {
-        self.ctx.get_mut().tracker.pattern_matches.max_matches_per_pattern(n);
+        self.scanner.max_matches_per_pattern(n);
         self
     }
 
@@ -307,7 +308,7 @@ impl<'r> Scanner<'r> {
     /// you won't get all occurrences of the pattern in the file, only the first
     /// one.
     pub fn fast_scan(&mut self, yes: bool) -> &mut Self {
-        self.ctx.get_mut().tracker.fast_scan = yes;
+        self.scanner.fast_scan(yes);
         self
     }
 
@@ -340,7 +341,7 @@ impl<'r> Scanner<'r> {
     where
         F: FnMut(String) + 'r,
     {
-        self.ctx.get_mut().console_log = Some(Box::new(callback));
+        self.scanner.console_log(callback);
         self
     }
 
@@ -355,7 +356,7 @@ impl<'r> Scanner<'r> {
         &self,
         n: usize,
     ) -> Vec<crate::scanner::ProfilingData<'_>> {
-        self.ctx.get().slowest_rules(n)
+        self.scanner.slowest_rules(n)
     }
 
     /// Clears all accumulated profiling data.
@@ -365,17 +366,16 @@ impl<'r> Scanner<'r> {
     /// the results reflect only the data gathered after this method is called.
     #[cfg(feature = "rules-profiling")]
     pub fn clear_profiling_data(&mut self) {
-        self.ctx.get_mut().clear_profiling_data()
+        self.scanner.clear_profiling_data()
     }
 }
 
 impl<'r> From<crate::scanner::Scanner<'r>> for Scanner<'r> {
-    fn from(scanner: crate::scanner::Scanner<'r>) -> Self {
-        Self {
-            ctx: scanner.ctx,
-            needs_reset: true,
-            snippets: Default::default(),
-        }
+    fn from(mut scanner: crate::scanner::Scanner<'r>) -> Self {
+        // `filesize` is undefined (-1) in block scanning mode, so reset it in
+        // case `scanner` was previously used for a non-block scan.
+        scanner.set_filesize(-1);
+        Self { scanner, needs_reset: true, snippets: Default::default() }
     }
 }
 
@@ -752,6 +752,15 @@ mod tests {
             .unwrap()
             .finish()
             .unwrap();
+
+        assert_eq!(results.matching_rules().len(), 1);
+
+        // Also undefined when converted from a regular scanner that previously
+        // scanned data (and therefore set `filesize`).
+        let mut regular = crate::Scanner::new(&rules);
+        assert_eq!(regular.scan(b"0123").unwrap().matching_rules().len(), 0);
+        let mut scanner = Scanner::from(regular);
+        let results = scanner.scan(0, b"01").unwrap().finish().unwrap();
 
         assert_eq!(results.matching_rules().len(), 1);
     }
