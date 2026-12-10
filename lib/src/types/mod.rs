@@ -580,33 +580,47 @@ impl TypeValue {
     }
 
     pub fn as_array(&self) -> Rc<Array> {
-        if let TypeValue::Array(array) = self {
-            array.clone()
-        } else {
+        self.try_as_array().unwrap_or_else(|| {
             panic!(
                 "called `as_array` on a TypeValue that is not TypeValue::Array, it is: {self:?}"
             )
+        })
+    }
+
+    pub fn try_as_array(&self) -> Option<Rc<Array>> {
+        if let TypeValue::Array(array) = self {
+            Some(array.clone())
+        } else {
+            None
         }
     }
 
     pub fn as_struct(&self) -> Rc<Struct> {
-        if let TypeValue::Struct(structure) = self {
-            structure.clone()
-        } else {
+        self.try_as_struct().unwrap_or_else(|| {
             panic!(
                 "called `as_struct` on a TypeValue that is not TypeValue::Struct, it is: {self:?}"
             )
+        })
+    }
+
+    pub fn try_as_struct(&self) -> Option<Rc<Struct>> {
+        if let TypeValue::Struct(structure) = self {
+            Some(structure.clone())
+        } else {
+            None
         }
     }
 
     pub fn as_map(&self) -> Rc<Map> {
-        if let TypeValue::Map(map) = self {
-            map.clone()
-        } else {
+        self.try_as_map().unwrap_or_else(|| {
             panic!(
                 "called `as_map` on a TypeValue that is not TypeValue::Map, it is: {self:?}"
             )
-        }
+        })
+    }
+
+    pub fn try_as_map(&self) -> Option<Rc<Map>> {
+        if let TypeValue::Map(map) = self { Some(map.clone()) } else { None }
     }
 
     #[inline]
