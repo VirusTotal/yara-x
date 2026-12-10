@@ -1,7 +1,13 @@
 import collections
+import sys
 
 from typing import Any, Dict, BinaryIO, TextIO, Optional, Tuple, final, List
 from enum import Enum
+
+if sys.version_info >= (3, 12):
+    from collections.abc import Buffer
+else:
+    from typing_extensions import Buffer
 
 class CompileError(Exception):
     r"""
@@ -276,9 +282,12 @@ class Scanner:
         """
         ...
 
-    def scan(self, data: bytes) -> ScanResults:
+    def scan(self, data: Buffer) -> ScanResults:
         r"""
         Scans in-memory data.
+
+        `data` can be any object implementing the buffer protocol. Read-only
+        buffers are not copied, they must not be modified during the scan.
         """
         ...
 
@@ -288,7 +297,7 @@ class Scanner:
         """
         ...
 
-    def scan_with_options(self, data: bytes, options: ScanOptions) -> ScanResults:
+    def scan_with_options(self, data: Buffer, options: ScanOptions) -> ScanResults:
         r"""
         Like `scan`, but with options.
         """
@@ -539,13 +548,16 @@ class Rules:
     def __iter__(self) -> collections.abc.Iterator[Rule]:
         ...
 
-    def scan(self, data: bytes) -> ScanResults:
+    def scan(self, data: Buffer) -> ScanResults:
         r"""
         Scans in-memory data with these rules.
+
+        `data` can be any object implementing the buffer protocol. Read-only
+        buffers are not copied, they must not be modified during the scan.
         """
         ...
 
-    def scan_with_options(self, data: bytes, options: ScanOptions) -> ScanResults:
+    def scan_with_options(self, data: Buffer, options: ScanOptions) -> ScanResults:
         r"""
         Like `scan`, but with options.
         """
@@ -605,7 +617,7 @@ class Module:
     def __new__(cls, name: str) -> Module:
         r"""Creates a new [`Module`] with the given name, which must be a valid YARA-X module name."""
         ...
-    def invoke(self, data: str) -> Any:
+    def invoke(self, data: Buffer) -> Any:
         r"""Parse the data and collect module metadata."""
         ...
 
