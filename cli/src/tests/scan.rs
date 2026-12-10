@@ -850,13 +850,41 @@ fn timeout_with_pending_files() {
         .arg(scan_dir.path())
         .timeout(std::time::Duration::from_secs(60))
         .assert()
-        .success()
+        .code(124)
         .stderr(
             predicate::str::contains("timeout").and(
                 predicate::str::contains("sending on a disconnected channel")
                     .not(),
             ),
         );
+}
+
+#[test]
+fn timeout_single_file() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let target_file = temp_dir.child("target.file");
+
+    rules_file
+        .write_str(
+            r#"rule slow {
+                condition:
+                    for all i in (0..9223372036854775806) : (i >= 0)
+            }"#,
+        )
+        .unwrap();
+
+    target_file.write_str("foo").unwrap();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--timeout=1")
+        .arg(rules_file.path())
+        .arg(target_file.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .code(124)
+        .stderr(predicate::str::contains("timeout"));
 }
 
 // When one worker thread hits the timeout while other workers are still
@@ -908,7 +936,7 @@ fn timeout_with_concurrent_matches() {
         .arg(scan_list.path())
         .timeout(std::time::Duration::from_secs(60))
         .assert()
-        .success()
+        .code(124)
         .stdout(predicate::str::contains("fast_match"))
         .stderr(
             predicate::str::contains("timeout")

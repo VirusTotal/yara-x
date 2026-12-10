@@ -403,7 +403,9 @@ CPU cores.
 
 ### --timeout \<SECONDS\>
 
-Abort scanning after the given number of seconds.
+Abort scanning after the given number of seconds. The timeout applies to the
+entire scan operation (not per file). When the timeout is exceeded, scanning is
+aborted and `yr` exits with code `124`.
 
 
 ------

@@ -213,6 +213,11 @@ pub const THREADS_LONG_HELP: &str = r#"Use the specified number of threads
 
 The default value is automatically determined based on the number of CPU cores."#;
 
+pub const TIMEOUT_LONG_HELP: &str = r#"Abort scanning after the given number of seconds
+
+The timeout applies to the entire scan operation (not per file). When the
+timeout is exceeded, scanning is aborted and the command exits with code 124."#;
+
 pub const SCAN_EXCLUDE_LONG_HELP: &str = r#"Exclude a file or directory from scanning
 
 May be specified more than once. Directory paths exclude the entire subtree
