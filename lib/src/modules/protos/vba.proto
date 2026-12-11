@@ -18,24 +18,41 @@ enum ModuleType {
 }
 
 message Vba {
-  // True if VBA macros are present
+  // True if a VBA project was found and its `dir` stream could be parsed.
+  // The project is searched for in OLE CF files (e.g. .doc, .xls) and in
+  // OOXML files (e.g. .docm, .xlsm), where it is stored in vbaProject.bin.
   optional bool has_macros = 1;
   message Module {
+    // Name of the module (e.g. "ThisDocument" or "Module1").
     optional string name = 1;
+    // Type of the module. Class, document and designer modules are all
+    // reported as MODULE_TYPE_CLASS.
     optional ModuleType type = 2;
+    // Decompressed source code of the module, decoded with the code page of
+    // the project. It includes the `Attribute` lines added by the VBA editor.
     optional string code = 3;
   }
 
-  // VBA macro modules found
+  // Modules whose source code could be extracted. A module whose code can't
+  // be found or decompressed is not listed.
   repeated Module modules = 2;
   
   // Project metadata
   message ProjectInfo {
+    // Name of the VBA project (e.g. "Project" or "VBAProject").
     optional string name = 1;
+    // Version of the VBA project as "major.minor", taken from the
+    // PROJECTVERSION record (e.g. "1485256679.65"). This is not the version
+    // of Office or of the VBA language.
     optional string version = 2;
+    // Names of the libraries and projects referenced by the VBA project
+    // (e.g. "stdole" or "Office").
     repeated string references = 3;
+    // Number of modules declared in the `dir` stream. It can be greater than
+    // the number of items in `modules`.
     optional int32 module_count = 4;
   }
 
+  // Metadata of the VBA project. Not set when `has_macros` is false.
   optional ProjectInfo project_info = 5;
 }
