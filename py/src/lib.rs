@@ -1279,6 +1279,9 @@ impl Scanner {
 struct ScanResults {
     /// Vector that contains all the rules that matched during the scan.
     matching_rules: Py<PyTuple>,
+    /// Tuple of (rule, pattern) tuples, one for each pattern that reached
+    /// the maximum number of matches per pattern during the scan.
+    max_matches_reached: Py<PyTuple>,
     /// Dictionary where keys are module names and values are other
     /// dictionaries with the information produced by the corresponding module.
     module_outputs: Py<PyDict>,
@@ -1290,6 +1293,24 @@ impl ScanResults {
     /// Rules that matched during the scan.
     fn matching_rules(&self) -> Py<PyTuple> {
         Python::attach(|py| self.matching_rules.clone_ref(py))
+    }
+
+    #[getter]
+    /// Patterns that reached the maximum number of matches per pattern
+    /// during the scan.
+    ///
+    /// Each item is a `(rule, pattern)` tuple. When a pattern reaches the
+    /// limit set with `Scanner.max_matches_per_pattern` (1,000,000 by
+    /// default), its later matches are ignored, so conditions that depend on
+    /// them (like `#a`, `@a[i]`, `$a at ...` or `$a in (...)`) may give a
+    /// different result than they would with all the matches, and the result
+    /// of the rule may be incorrect.
+    ///
+    /// Matching and non-matching rules are included, private rules and
+    /// patterns too. A pattern shared by several rules (identical patterns
+    /// share their matches) appears once for each of them.
+    fn max_matches_reached(&self) -> Py<PyTuple> {
+        Python::attach(|py| self.max_matches_reached.clone_ref(py))
     }
 
     #[getter]
@@ -1616,6 +1637,20 @@ fn scan_results_to_py(
         .map(|rule| rule_to_py(py, rule))
         .collect::<PyResult<Vec<_>>>()?;
 
+    let max_matches_reached = scan_results
+        .max_matches_reached()
+        .map(|(rule, pattern)| {
+            Ok(PyTuple::new(
+                py,
+                [
+                    rule_to_py(py, rule)?.into_any(),
+                    pattern_to_py(py, pattern)?.into_any(),
+                ],
+            )?
+            .unbind())
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+
     let module_outputs = PyDict::new(py);
     let outputs = scan_results.module_outputs();
 
@@ -1629,6 +1664,8 @@ fn scan_results_to_py(
         py,
         ScanResults {
             matching_rules: PyTuple::new(py, matching_rules)?.unbind(),
+            max_matches_reached: PyTuple::new(py, max_matches_reached)?
+                .unbind(),
             module_outputs: module_outputs.into(),
         },
     )

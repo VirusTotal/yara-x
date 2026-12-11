@@ -9,6 +9,13 @@ package yara_x
 //   return yrx_scanner_on_matching_rule(scanner, callback, (void*) user_data);
 // }
 //
+// enum YRX_RESULT static inline _yrx_scanner_on_max_matches_reached(
+//     struct YRX_SCANNER *scanner,
+//     YRX_MAX_MATCHES_CALLBACK callback,
+//     uintptr_t user_data) {
+//   return yrx_scanner_on_max_matches_reached(scanner, callback, (void*) user_data);
+// }
+//
 //  enum YRX_RESULT static inline _yrx_scanner_iter_slowest_rules(
 //      struct YRX_SCANNER *scanner,
 //      size_t n,
@@ -19,6 +26,7 @@ package yara_x
 // }
 //
 // extern void onMatchingRule(YRX_RULE*, uintptr_t);
+// extern void onMaxMatchesReached(YRX_RULE*, YRX_PATTERN*, uintptr_t);
 // extern void slowestRulesCallback(char*, char*, double, double, uintptr_t);
 import "C"
 
@@ -48,12 +56,60 @@ type Scanner struct {
 
 // ScanResults contains the results of a call to [Scanner.Scan] or [Rules.Scan].
 type ScanResults struct {
-	matchingRules []*Rule
+	matchingRules     []*Rule
+	maxMatchesReached []MaxMatchesReached
 }
 
 // MatchingRules returns the rules that matched during the scan.
 func (s ScanResults) MatchingRules() []*Rule {
 	return s.matchingRules
+}
+
+// MaxMatchesReached returns the patterns that reached the maximum number of
+// matches per pattern during the scan, each one with the rule it belongs to.
+//
+// When a pattern reaches the limit set with [Scanner.MaxMatchesPerPattern]
+// (1,000,000 by default), its later matches are ignored, so conditions that
+// depend on them (like `#a`, `@a[i]`, `$a at ...` or `$a in (...)`) may give
+// a different result than they would with all the matches, and the result of
+// the rule may be incorrect.
+//
+// Matching and non-matching rules are included, private rules and patterns
+// too. A pattern shared by several rules (identical patterns share their
+// matches) is returned once for each of them.
+func (s ScanResults) MaxMatchesReached() []MaxMatchesReached {
+	return s.maxMatchesReached
+}
+
+// MaxMatchesReached is a pattern that reached the maximum number of matches
+// per pattern during a scan, and the rule it belongs to. See
+// [ScanResults.MaxMatchesReached].
+type MaxMatchesReached struct {
+	rule    *Rule
+	pattern Pattern
+}
+
+// Rule returns the rule the pattern belongs to.
+func (m MaxMatchesReached) Rule() *Rule {
+	return m.rule
+}
+
+// Pattern returns the pattern that reached the limit.
+func (m MaxMatchesReached) Pattern() *Pattern {
+	return &m.pattern
+}
+
+// This is the callback function called after a scan for every pattern that
+// reached the maximum number of matches.
+//
+//export onMaxMatchesReached
+func onMaxMatchesReached(rule *C.YRX_RULE, pattern *C.YRX_PATTERN, handle C.uintptr_t) {
+	h := cgo.Handle(handle)
+	reached, ok := h.Value().(*[]MaxMatchesReached)
+	if !ok {
+		panic("onMaxMatchesReached didn't receive a *[]MaxMatchesReached")
+	}
+	*reached = append(*reached, MaxMatchesReached{newRule(rule), newPattern(pattern)})
 }
 
 // This is the callback function called every time a YARA rule matches.
@@ -238,9 +294,13 @@ func (s *Scanner) Scan(buf []byte) (*ScanResults, error) {
 
 	var matchingRules []*Rule
 	handle := cgo.NewHandle(&matchingRules)
+	var maxMatchesReached []MaxMatchesReached
+	maxMatchesHandle := cgo.NewHandle(&maxMatchesReached)
 	defer func() {
 		C._yrx_scanner_on_matching_rule(s.cScanner, nil, 0)
+		C._yrx_scanner_on_max_matches_reached(s.cScanner, nil, 0)
 		handle.Delete()
+		maxMatchesHandle.Delete()
 	}()
 
 	runtime.LockOSThread()
@@ -250,6 +310,11 @@ func (s *Scanner) Scan(buf []byte) (*ScanResults, error) {
 		s.cScanner,
 		C.YRX_RULE_CALLBACK(C.onMatchingRule),
 		C.uintptr_t(handle))
+
+	C._yrx_scanner_on_max_matches_reached(
+		s.cScanner,
+		C.YRX_MAX_MATCHES_CALLBACK(C.onMaxMatchesReached),
+		C.uintptr_t(maxMatchesHandle))
 
 	var err error
 	switch r := C.yrx_scanner_scan(s.cScanner, ptr, C.size_t(len(buf))); r {
@@ -262,7 +327,7 @@ func (s *Scanner) Scan(buf []byte) (*ScanResults, error) {
 	}
 
 	runtime.KeepAlive(s)
-	return &ScanResults{matchingRules}, err
+	return &ScanResults{matchingRules, maxMatchesReached}, err
 }
 
 // ScanFile scans a file with the Rules associated to the Scanner.
@@ -272,9 +337,13 @@ func (s *Scanner) ScanFile(path string) (*ScanResults, error) {
 
 	var matchingRules []*Rule
 	handle := cgo.NewHandle(&matchingRules)
+	var maxMatchesReached []MaxMatchesReached
+	maxMatchesHandle := cgo.NewHandle(&maxMatchesReached)
 	defer func() {
 		C._yrx_scanner_on_matching_rule(s.cScanner, nil, 0)
+		C._yrx_scanner_on_max_matches_reached(s.cScanner, nil, 0)
 		handle.Delete()
+		maxMatchesHandle.Delete()
 	}()
 
 	runtime.LockOSThread()
@@ -284,6 +353,11 @@ func (s *Scanner) ScanFile(path string) (*ScanResults, error) {
 		s.cScanner,
 		C.YRX_RULE_CALLBACK(C.onMatchingRule),
 		C.uintptr_t(handle))
+
+	C._yrx_scanner_on_max_matches_reached(
+		s.cScanner,
+		C.YRX_MAX_MATCHES_CALLBACK(C.onMaxMatchesReached),
+		C.uintptr_t(maxMatchesHandle))
 
 	var err error
 	switch r := C.yrx_scanner_scan_file(s.cScanner, cPath); r {
@@ -296,7 +370,7 @@ func (s *Scanner) ScanFile(path string) (*ScanResults, error) {
 	}
 
 	runtime.KeepAlive(s)
-	return &ScanResults{matchingRules}, err
+	return &ScanResults{matchingRules, maxMatchesReached}, err
 }
 
 // ProfilingInfo contains profiling information about a YARA rule.

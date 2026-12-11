@@ -23,6 +23,15 @@ pub(crate) struct ScanResult {
     pub(crate) errors: Vec<String>,
     pub(crate) warnings: Vec<String>,
     pub(crate) matches: Vec<RuleMatch>,
+    pub(crate) max_matches_reached: Vec<MaxMatchesReached>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MaxMatchesReached {
+    pub(crate) namespace: String,
+    pub(crate) rule: String,
+    pub(crate) pattern: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
