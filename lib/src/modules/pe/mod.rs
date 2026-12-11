@@ -745,7 +745,11 @@ fn imports_impl(
                 MatchCriteria::Any => true,
                 MatchCriteria::Name(expected_name) => {
                     import.library_name.as_ref().is_some_and(|name| {
-                        expected_name.eq_ignore_ascii_case(name.as_bytes())
+                        // Win32 path normalization strips trailing spaces, so
+                        // "kernel32.dll " loads kernel32.dll.
+                        let normalized = name.trim_end_matches(' ');
+                        expected_name
+                            .eq_ignore_ascii_case(normalized.as_bytes())
                     })
                 }
                 MatchCriteria::Regexp(regexp_id) => {
