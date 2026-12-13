@@ -34,6 +34,7 @@ class Compiler:
         relaxed_re_syntax: bool = False,
         error_on_slow_pattern: bool = False,
         includes_enabled: bool = True,
+        ignore_invalid_rules: bool = False,
     ) -> Compiler:
         r"""
         Creates a new [`Compiler`].
@@ -55,6 +56,9 @@ class Compiler:
 
         The `includes_enabled` argument controls whether the compiler should
         enable or disable the inclusion of files with the `include` directive.
+
+        The `ignore_invalid_rules` argument tells the compiler to report reasons
+        for ignoring invalid rules in [`Compiler::ignored_rules`].
         """
         ...
 
@@ -150,7 +154,7 @@ class Compiler:
         """
         ...
 
-    def ignored_rules() -> List[IgnoredRule]:
+    def ignored_rules(self) -> List[IgnoredRule]:
         r"""
         Retrieve all ignored rules during compilation.
 
@@ -218,9 +222,9 @@ class Compiler:
 
 @final
 class IgnoredRuleReason(Enum):
-    IgnoredModule: int
-    IgnoredRule: int
-    CompileError: int
+    IgnoredModule = ...
+    IgnoredRule = ...
+    CompileError = ...
 
 @final
 class IgnoredRule:
@@ -229,19 +233,22 @@ class IgnoredRule:
 
     See [`Compiler::ignore_invalid_rules] for details.
     """
-    def name() -> str:
+    @property
+    def name(self) -> str:
         r"""
         Name of the ignored rule.
         """
         ...
 
-    def message() -> str:
+    @property
+    def message(self) -> str:
         r"""
         Message for why the rule was ignored.
         """
         ...
 
-    def reason() -> IgnoredRuleReason:
+    @property
+    def reason(self) -> IgnoredRuleReason:
         r"""
         Reason for why the rule was ignored.
         """
@@ -623,14 +630,14 @@ class Module:
 
 @final
 class MetaType(Enum):
-    STRING: int
-    INTEGER: int
-    FLOAT: int
-    BOOL: int
-    SHA256: int
-    SHA1: int
-    MD5: int
-    HASH: int
+    STRING = ...
+    INTEGER = ...
+    FLOAT = ...
+    BOOL = ...
+    SHA256 = ...
+    SHA1 = ...
+    MD5 = ...
+    HASH = ...
 
 @final
 class CheckResult:
