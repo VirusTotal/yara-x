@@ -538,4 +538,10 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
     ("test_proto2.TestProto2", 502, "The metadata received by the module is copied into this field."),
     ("vba.Vba", 1, "True if VBA macros are present"),
     ("vba.Vba", 2, "VBA macro modules found"),
+    ("zip.Entry", 1, "Path of the entry as stored in the archive."),
+    ("zip.Entry", 2, "Compression method used for the entry."),
+    ("zip.Entry", 3, "Size of the entry once decompressed, in bytes."),
+    ("zip.Entry", 4, "Size of the entry as stored in the archive, in bytes."),
+    ("zip.Zip", 1, "True if the data is a ZIP archive."),
+    ("zip.Zip", 2, "One entry per file or directory found in the archive."),
 ];

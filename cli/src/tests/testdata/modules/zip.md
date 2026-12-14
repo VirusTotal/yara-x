@@ -6,8 +6,8 @@ Parses ZIP archives and exposes their entry metadata.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `entries` | [`Entry`](#entry)[] |  |
-| `is_zip` | `bool` |  |
+| `entries` | [`Entry`](#entry)[] | One entry per file or directory found in the archive. |
+| `is_zip` | `bool` | True if the data is a ZIP archive. |
 
 ## Types
 
@@ -15,10 +15,10 @@ Parses ZIP archives and exposes their entry metadata.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `compressed_size` | `integer` |  |
-| `compression` | [`Compression`](#compression) |  |
-| `file_path` | `string` |  |
-| `uncompressed_size` | `integer` |  |
+| `compressed_size` | `integer` | Size of the entry as stored in the archive, in bytes. |
+| `compression` | [`Compression`](#compression) | Compression method used for the entry. |
+| `file_path` | `string` | Path of the entry as stored in the archive. |
+| `uncompressed_size` | `integer` | Size of the entry once decompressed, in bytes. |
 
 ## Enums
 

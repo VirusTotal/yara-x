@@ -30,13 +30,19 @@ enum Compression {
 }
 
 message Entry {
+  // Path of the entry as stored in the archive.
   optional string file_path = 1;
+  // Compression method used for the entry.
   optional Compression compression = 2;
+  // Size of the entry once decompressed, in bytes.
   optional int64 uncompressed_size = 3;
+  // Size of the entry as stored in the archive, in bytes.
   optional int64 compressed_size = 4;
 }
 
 message Zip {
+  // True if the data is a ZIP archive.
   optional bool is_zip = 1;
+  // One entry per file or directory found in the archive.
   repeated Entry entries = 2;
 }
