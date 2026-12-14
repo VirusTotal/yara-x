@@ -11,7 +11,8 @@ use yara_x::ScanOptions;
 use yara_x::errors::ScanError;
 
 use crate::{
-    _yrx_set_last_error, YRX_RESULT, YRX_RULE, YRX_RULE_CALLBACK, YRX_RULES,
+    _yrx_set_last_error, YRX_PATTERN, YRX_RESULT, YRX_RULE, YRX_RULE_CALLBACK,
+    YRX_RULES,
 };
 
 enum InnerScanner<'r> {
@@ -119,11 +120,45 @@ impl<'r> InnerScanner<'r> {
 /// A scanner that scans data with a set of compiled YARA rules.
 pub struct YRX_SCANNER<'r, 'm> {
     inner: InnerScanner<'r>,
-    on_matching_rule: Option<(
-        extern "C" fn(rule: *const YRX_RULE, user_data: *mut c_void),
-        *mut c_void,
-    )>,
+    on_matching_rule: OnMatchingRule,
+    on_max_matches_reached: OnMaxMatchesReached,
     module_data: HashMap<&'m str, &'m [u8]>,
+}
+
+/// The callback set with [`yrx_scanner_on_matching_rule`], and its user data.
+type OnMatchingRule = Option<(
+    extern "C" fn(rule: *const YRX_RULE, user_data: *mut c_void),
+    *mut c_void,
+)>;
+
+/// The callback set with [`yrx_scanner_on_max_matches_reached`], and its user
+/// data.
+type OnMaxMatchesReached = Option<(
+    extern "C" fn(
+        rule: *const YRX_RULE,
+        pattern: *const YRX_PATTERN,
+        user_data: *mut c_void,
+    ),
+    *mut c_void,
+)>;
+
+/// Calls the callbacks set with [`yrx_scanner_on_matching_rule`] and
+/// [`yrx_scanner_on_max_matches_reached`] with the results of a scan.
+fn notify(
+    on_matching_rule: OnMatchingRule,
+    on_max_matches_reached: OnMaxMatchesReached,
+    results: &yara_x::ScanResults,
+) {
+    if let Some((callback, user_data)) = on_matching_rule {
+        for r in results.matching_rules() {
+            callback(&YRX_RULE::new(r), user_data);
+        }
+    }
+    if let Some((callback, user_data)) = on_max_matches_reached {
+        for (r, p) in results.max_matches_reached() {
+            callback(&YRX_RULE::new(r), &YRX_PATTERN::new(p), user_data);
+        }
+    }
 }
 
 /// Creates a [`YRX_SCANNER`] object that can be used for scanning data with
@@ -156,6 +191,7 @@ pub unsafe extern "C" fn yrx_scanner_create(
     *scanner = Box::into_raw(Box::new(YRX_SCANNER {
         inner: InnerScanner::SingleBlock(yara_x::Scanner::new(rules.inner())),
         on_matching_rule: None,
+        on_max_matches_reached: None,
         module_data: HashMap::new(),
     }));
 
@@ -287,6 +323,9 @@ pub unsafe extern "C" fn yrx_scanner_scan(
             acc.set_module_metadata(module_name, meta)
         });
 
+    let (on_matching_rule, on_max_matches_reached) =
+        (scanner.on_matching_rule, scanner.on_max_matches_reached);
+
     let scan_results = match &mut scanner.inner {
         InnerScanner::SingleBlock(s) => s.scan_with_options(data, options),
         InnerScanner::MultiBlock(_) => {
@@ -300,11 +339,7 @@ pub unsafe extern "C" fn yrx_scanner_scan(
 
     match scan_results {
         Ok(results) => {
-            if let Some((callback, user_data)) = scanner.on_matching_rule {
-                for r in results.matching_rules() {
-                    callback(&YRX_RULE::new(r), user_data);
-                }
-            }
+            notify(on_matching_rule, on_max_matches_reached, &results);
             YRX_RESULT::YRX_SUCCESS
         }
         Err(ScanError::Timeout) => {
@@ -349,6 +384,9 @@ pub unsafe extern "C" fn yrx_scanner_scan_file(
             acc.set_module_metadata(module_name, meta)
         });
 
+    let (on_matching_rule, on_max_matches_reached) =
+        (scanner.on_matching_rule, scanner.on_max_matches_reached);
+
     let scan_results = match &mut scanner.inner {
         InnerScanner::SingleBlock(s) => {
             s.scan_file_with_options(path, options)
@@ -364,11 +402,7 @@ pub unsafe extern "C" fn yrx_scanner_scan_file(
 
     match scan_results {
         Ok(results) => {
-            if let Some((callback, user_data)) = scanner.on_matching_rule {
-                for r in results.matching_rules() {
-                    callback(&YRX_RULE::new(r), user_data);
-                }
-            }
+            notify(on_matching_rule, on_max_matches_reached, &results);
             YRX_RESULT::YRX_SUCCESS
         }
         Err(ScanError::Timeout) => {
@@ -498,13 +532,12 @@ pub unsafe extern "C" fn yrx_scanner_finish(
         }
     };
 
+    let (on_matching_rule, on_max_matches_reached) =
+        (scanner.on_matching_rule, scanner.on_max_matches_reached);
+
     match scanner.inner.make_multi_block().finish() {
         Ok(results) => {
-            if let Some((callback, user_data)) = scanner.on_matching_rule {
-                for r in results.matching_rules() {
-                    callback(&YRX_RULE::new(r), user_data);
-                }
-            }
+            notify(on_matching_rule, on_max_matches_reached, &results);
             YRX_RESULT::YRX_SUCCESS
         }
         Err(ScanError::Timeout) => {
@@ -534,6 +567,60 @@ pub unsafe extern "C" fn yrx_scanner_on_matching_rule(
 ) -> YRX_RESULT {
     if let Some(scanner) = scanner.as_mut() {
         scanner.on_matching_rule = callback.map(|cb| (cb, user_data));
+        _yrx_set_last_error::<&str>(None);
+        YRX_RESULT::YRX_SUCCESS
+    } else {
+        _yrx_set_last_error(Some("`scanner` pointer cannot be null"));
+        YRX_RESULT::YRX_INVALID_ARGUMENT
+    }
+}
+
+/// Callback function passed to [`yrx_scanner_on_max_matches_reached`].
+///
+/// The callback receives a pointer to a rule, represented by a [`YRX_RULE`]
+/// structure, and a pointer to one of its patterns, represented by a
+/// [`YRX_PATTERN`] structure. These pointers are guaranteed to be valid while
+/// the callback function is being executed, but they may be freed after the
+/// callback function returns, so you cannot use them outside the callback.
+///
+/// It also receives the `user_data` pointer that can point to arbitrary data
+/// owned by the user.
+pub type YRX_MAX_MATCHES_CALLBACK = Option<
+    extern "C" fn(
+        rule: *const YRX_RULE,
+        pattern: *const YRX_PATTERN,
+        user_data: *mut c_void,
+    ) -> (),
+>;
+
+/// Sets a callback function that is called by the scanner after each scan
+/// for each pattern that reached the maximum number of matches per pattern,
+/// together with the rule it belongs to.
+///
+/// When a pattern reaches the limit set with
+/// [`yrx_scanner_max_matches_per_pattern`] (1,000,000 by default), its later
+/// matches are ignored, so conditions that depend on them (like `#a`,
+/// `@a[i]`, `$a at ...` or `$a in (...)`) may give a different result than
+/// they would with all the matches, and the result of the rule may be
+/// incorrect.
+///
+/// The callback is called for matching and non-matching rules, private
+/// rules and patterns included. A pattern shared by several rules (identical
+/// patterns share their matches) is reported once for each of them. The
+/// callback is called after the one set with
+/// [`yrx_scanner_on_matching_rule`]. The `user_data` pointer can be used to
+/// provide additional context to your callback function. If the callback is
+/// not set, the scanner doesn't report these patterns.
+///
+/// See [`YRX_MAX_MATCHES_CALLBACK`] for more details.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yrx_scanner_on_max_matches_reached(
+    scanner: *mut YRX_SCANNER,
+    callback: YRX_MAX_MATCHES_CALLBACK,
+    user_data: *mut std::ffi::c_void,
+) -> YRX_RESULT {
+    if let Some(scanner) = scanner.as_mut() {
+        scanner.on_max_matches_reached = callback.map(|cb| (cb, user_data));
         _yrx_set_last_error::<&str>(None);
         YRX_RESULT::YRX_SUCCESS
     } else {

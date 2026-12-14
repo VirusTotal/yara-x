@@ -213,6 +213,34 @@ func TestScannerMaxMatchesPerPattern(t *testing.T) {
 	assert.Len(t, matchingRules, 1)
 }
 
+func TestScannerMaxMatchesReached(t *testing.T) {
+	r, _ := Compile(`
+    rule t {
+        strings:
+            $a = "foo"
+        condition:
+            #a == 3
+    }`)
+	s := NewScanner(r)
+
+	// With the default limit the rule matches and nothing is reported.
+	scanResults, _ := s.Scan([]byte("foofoofoo"))
+	assert.Len(t, scanResults.MatchingRules(), 1)
+	assert.Empty(t, scanResults.MaxMatchesReached())
+
+	// With a limit of 2, `$a` reaches it and the rule doesn't match.
+	s.MaxMatchesPerPattern(2)
+	scanResults, _ = s.Scan([]byte("foofoofoo"))
+	assert.Empty(t, scanResults.MatchingRules())
+
+	reached := scanResults.MaxMatchesReached()
+	assert.Len(t, reached, 1)
+	assert.Equal(t, "t", reached[0].Rule().Identifier())
+	assert.Equal(t, "default", reached[0].Rule().Namespace())
+	assert.Equal(t, "$a", reached[0].Pattern().Identifier())
+	assert.Len(t, reached[0].Pattern().Matches(), 2)
+}
+
 func TestScannerGarbageCollected(t *testing.T) {
 	r, _ := Compile(`rule t { condition: true }`)
 	collected := make(chan struct{})
