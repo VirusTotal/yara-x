@@ -200,11 +200,24 @@ message ShellItem {
 //
 // See: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dltw/fc649f0e-871a-431a-88b5-d5b2f80e9cc9
 message TrackerData {
+  // Version of the structure. It must be 0 according to [MS-SHLLINK].
   optional uint32 version = 1;
+
+  // NetBIOS name of the machine where the link target was last known to reside.
   optional string machine_id = 2;
+
+  // GUID of the volume where the link target was last known to reside.
   optional string droid_volume_id = 3;
+
+  // GUID that identifies the link target within the volume indicated by
+  // `droid_volume_id`.
   optional string droid_file_id = 4;
+
+  // GUID of the volume where the link target was originally created.
   optional string droid_birth_volume_id = 5;
+
+  // GUID that identified the link target, at the time it was created, within the
+  // volume indicated by `droid_birth_volume_id`.
   optional string droid_birth_file_id = 6;
 }
 
