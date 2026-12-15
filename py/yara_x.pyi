@@ -214,9 +214,9 @@ class Compiler:
             self,
             identifier: str,
             value_type: MetaType,
-            required: bool,
-            regexp: Optional[str],
-            error: bool = False):
+            required: bool = False,
+            error: bool = False,
+            regexp: Optional[str] = None) -> None:
         r"""Define expected type and value for metadata on rules."""
         ...
 
@@ -609,6 +609,15 @@ class ScanResults:
         """
         ...
 
+def module_names() -> Tuple[str, ...]:
+    r"""
+    Returns the names of the supported modules.
+
+    These are the modules that can be used in `import` statements in your
+    rules.
+    """
+    ...
+
 def compile(src: str) -> Rules:
     r"""
     Compiles a YARA source code producing a set of compiled [`Rules`].
@@ -638,22 +647,3 @@ class MetaType(Enum):
     SHA1 = ...
     MD5 = ...
     HASH = ...
-
-@final
-class CheckResult:
-    r"""Result from the [`Compiler::check`] method after checking source code."""
-    def warning(self) -> bool:
-        r"""True if the result is a warning, false if it is an error."""
-        ...
-
-    def code(self) -> bool:
-        r"""The string representation of the result code."""
-        ...
-
-    def title(self) -> str:
-        r"""The title of the result code."""
-        ...
-
-    def message(self) -> str:
-        r"""A multi-line message containing code, title and full compiler details."""
-        ...
