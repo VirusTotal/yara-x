@@ -211,6 +211,10 @@ pub(crate) struct ExceptionHandler {
     /// True if `throw_undef` or `throw_undef_if_non_zero` was called for this
     /// handler.
     used: bool,
+    /// True if some of the jumps to this handler can occur before the call to
+    /// `search_for_patterns` is executed. See
+    /// [`emit_lazy_call_to_search_for_patterns`].
+    used_before_search: bool,
 }
 
 /// Structure that contains information used while emitting the code that
@@ -1252,6 +1256,17 @@ fn emit_field_access(
 /// `false`. To correctly account for short-circuiting behavior, a new `true`
 /// value is pushed onto the stack whenever an `AND` or `OR` expression is
 /// encountered.
+///
+/// The same applies to any other code that may not be executed, like the body
+/// of a loop that can have zero iterations, the branches of a switch, or the
+/// code that follows an undefined value. For example:
+///
+/// ```text
+/// (for any s in pe.sections : ($a)) or $b
+/// ```
+///
+/// If `pe.sections` is empty `$a` is never evaluated, and `$b` is the one that
+/// must trigger the search. See [`emit_conditional`] and [`catch_undef`].
 fn emit_lazy_call_to_search_for_patterns(
     ctx: &mut EmitContext,
     instr: &mut InstrSeqBuilder,
@@ -1274,6 +1289,21 @@ fn emit_lazy_call_to_search_for_patterns(
         let top = ctx.emit_search_for_pattern_stack.last_mut().unwrap();
         *top = false;
     }
+}
+
+/// Emits code that may not be executed at runtime.
+///
+/// Calls to `search_for_patterns` emitted by `f` are not taken into account by
+/// the code that comes after, because they are not guaranteed to be executed.
+fn emit_conditional<R>(
+    ctx: &mut EmitContext,
+    f: impl FnOnce(&mut EmitContext) -> R,
+) -> R {
+    let top = *ctx.emit_search_for_pattern_stack.last().unwrap();
+    ctx.emit_search_for_pattern_stack.push(top);
+    let result = f(ctx);
+    ctx.emit_search_for_pattern_stack.pop();
+    result
 }
 
 fn emit_pattern_match(
@@ -2419,6 +2449,11 @@ fn emit_for<I, B, C, A>(
 
         loop_init(ctx, instr, n, loop_end);
 
+        // `loop_init` jumps to `loop_end` if there's nothing to iterate, so
+        // the code emitted from this point on may not be executed.
+        let top = *ctx.emit_search_for_pattern_stack.last().unwrap();
+        ctx.emit_search_for_pattern_stack.push(top);
+
         // Initialize `i` to zero.
         set_var(ctx, instr, i, |_, instr| {
             instr.i64_const(0);
@@ -2643,6 +2678,8 @@ fn emit_for<I, B, C, A>(
             }
         });
 
+        ctx.emit_search_for_pattern_stack.pop();
+
         // If this point is reached we have iterated over the whole range 0..n
         // without breaking out of the loop early.
         match quantifier {
@@ -2784,7 +2821,9 @@ fn emit_switch<F>(
     let mut branch_exprs = VecDeque::new();
     let mut branch_expr = instr.dangling_instr_seq(None);
 
-    while branch_generator(ctx, &mut branch_expr) {
+    // Only one of the branches is executed.
+    while emit_conditional(ctx, |ctx| branch_generator(ctx, &mut branch_expr))
+    {
         branch_exprs.push_back(branch_expr.id());
         branch_expr = instr.dangling_instr_seq(None);
     }
@@ -3320,11 +3359,24 @@ fn catch_undef(
         block_id,
         catch: Box::new(catch),
         used: false,
+        used_before_search: false,
     });
+
+    let search_pending = *ctx.emit_search_for_pattern_stack.last().unwrap();
+    ctx.emit_search_for_pattern_stack.push(search_pending);
+
     expr(ctx, &mut block);
+
+    let search_pending = ctx.emit_search_for_pattern_stack.pop().unwrap();
 
     // Pop exception handler from the stack.
     let handler = ctx.exception_handler_stack.pop().unwrap();
+
+    // If `expr` calls `search_for_patterns`, the code that follows can rely on
+    // it only if there's no way of leaving `expr` before the call.
+    if !search_pending && !handler.used_before_search {
+        *ctx.emit_search_for_pattern_stack.last_mut().unwrap() = false;
+    }
 
     // Only wrap the instructions in a WASM `block` if `throw_undef` was
     // actually called targeting this handler. Otherwise, append the
@@ -3389,6 +3441,8 @@ fn throw_undef(ctx: &mut EmitContext, instr: &mut InstrSeqBuilder) {
     instr.br(innermost_handler.block_id);
 
     innermost_handler.used = true;
+    innermost_handler.used_before_search |=
+        *ctx.emit_search_for_pattern_stack.last().unwrap();
     ctx.exception_handler_stack.push(innermost_handler);
 }
 
@@ -3398,6 +3452,7 @@ fn throw_undef_if_non_zero(
     ctx: &mut EmitContext,
     instr: &mut InstrSeqBuilder,
 ) {
+    let search_pending = *ctx.emit_search_for_pattern_stack.last().unwrap();
     let innermost_handler = ctx
         .exception_handler_stack
         .last_mut()
@@ -3405,6 +3460,7 @@ fn throw_undef_if_non_zero(
 
     instr.br_if(innermost_handler.block_id);
     innermost_handler.used = true;
+    innermost_handler.used_before_search |= search_pending;
 }
 
 /// Similar to [`throw_undef`], but throws the exception if the top of the
