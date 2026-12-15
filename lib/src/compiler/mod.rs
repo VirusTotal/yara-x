@@ -2773,7 +2773,7 @@ impl Compiler<'_> {
                         pattern_id,
                         literal,
                         prev_sub_pattern_wide,
-                        p.gap.clone(),
+                        p.gap.make_wide(),
                         flags | SubPatternFlags::Wide,
                     );
                 };
@@ -2803,7 +2803,7 @@ impl Compiler<'_> {
                         pattern_id,
                         SubPattern::RegexpChainTail {
                             chained_to: prev_sub_pattern_wide,
-                            gap: p.gap.clone(),
+                            gap: p.gap.make_wide(),
                             flags: flags | SubPatternFlags::Wide,
                         },
                         atoms.iter().cloned().map(|atom| atom.make_wide()),
