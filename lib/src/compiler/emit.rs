@@ -1923,7 +1923,20 @@ fn emit_of_expr_tuple(
                     instr,
                     |ctx, instr| {
                         if let Some(expr) = expressions.next() {
-                            emit_bool_expr(ctx, ir, *expr, instr);
+                            // An undefined item counts as false. It must be
+                            // handled here, otherwise it would abort the
+                            // whole `of` statement instead of this item.
+                            catch_undef(
+                                ctx,
+                                I32,
+                                instr,
+                                |ctx, instr| {
+                                    emit_bool_expr(ctx, ir, *expr, instr);
+                                },
+                                |_, instr| {
+                                    instr.i32_const(0);
+                                },
+                            );
                             return true;
                         }
                         false
