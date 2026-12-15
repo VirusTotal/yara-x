@@ -88,7 +88,7 @@ package yara_x
 //   batch.handle = handle;
 //   batch.count = 0;
 //   enum YRX_RESULT result = yrx_pattern_iter_matches(pattern, collect_match, &batch);
-//   if (batch.count != 0) {
+//   if (result == YRX_SUCCESS && batch.count != 0) {
 //     matchBatch(batch.items, batch.count, handle);
 //   }
 //   return result;
