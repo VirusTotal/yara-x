@@ -79,10 +79,10 @@ direction of their associativity.
 | 4          | `startswith`  | String starts with substring            | Left-to-right |
 | 4          | `istartswith` | Like `startswith`, but case-insensitive | Left-to-right |
 | 4          | `endswith`    | String ends with substring              | Left-to-right |
-| 4          | `endsswith`   | Like `endswith`, but case-insensitive   | Left-to-right |
+| 4          | `iendswith`   | Like `endswith`, but case-insensitive   | Left-to-right |
 | 4          | `iequals`     | Case-insensitive string comparison      | Left-to-right |
 | 4          | `matches`     | String matches regular expression       | Left-to-right |
-| 3          | `defined`     | Check is expression is defined          | Right-to-left |
+| 3          | `defined`     | Check if expression is defined          | Right-to-left |
 | 3          | `not`         | Logical not                             | Right-to-left |
 | 2          | `and`         | Logical and                             | Left-to-right |
 | 1          | `or`          | Logical or                              | Left-to-right |
@@ -246,7 +246,7 @@ While `uint64(0) + (-1)` is equivalent to `uint64(0) - 1`, in divisions and
 remainders converting a negative constant to unsigned does change the result.
 For instance, in `uint64(0) % -3` the `-3` is interpreted as
 `18446744073709551613`. The compiler emits a
-[`sign_conversion`](/docs/warnings/#sign_conversion) warning in such cases, and
+[`sign_conversion`]({{< ref "warnings.md" >}}#sign_conversion) warning in such cases, and
 also for negative constants in tuples that contain unsigned integers, like
 `(0xFFFFFFFFFFFFFFFF, -5)`, where the loop variable is unsigned. The same
 warning is emitted for unsigned constants greater than `0x7FFFFFFFFFFFFFFF`
@@ -285,7 +285,7 @@ int64(0) << 4           // signed (left operand is signed)
   its operand.
 
 Because applying `-` or `~` to an unsigned integer often yields unexpected
-results, the compiler emits an [`unsigned_unary_op`](/docs/warnings/#unsigned_unary_op)
+results, the compiler emits an [`unsigned_unary_op`]({{< ref "warnings.md" >}}#unsigned_unary_op)
 warning when either operator is used on an unsigned value:
 
 ```yara
@@ -587,6 +587,25 @@ Or in a specific offset, like this:
 any of ($a*) at 0
 ```
 
+The `of` operator also accepts a list of boolean expressions instead of a set of
+patterns. In that case the quantifier indicates how many of the expressions must
+be true:
+
+```yara
+import "pe"
+
+rule OfExpressions {
+    strings:
+        $a = "dummy1"
+        $b = "dummy2"
+    condition:
+        2 of ($a and $b, filesize < 100KB, pe.is_pe)
+}
+```
+
+This is not supported by YARA 4.x, see
+[Differences with YARA]({{< ref "differences.md" >}}#of-statement-accepts-tuples-of-boolean-expressions).
+
 ## Applying the same condition to many patterns
 
 There is another operator very similar to `of` but even more powerful,
@@ -710,6 +729,39 @@ The `for..in` operator is similar to `for..of`, but the latter iterates over a
 set of patterns, while the former iterates over ranges, enumerations, arrays
 and dictionaries.
 
+For example, this rule iterates over the `pe.sections` array, looking for
+sections that contain the pattern:
+
+```yara
+import "pe"
+
+rule PatternInSection {
+    strings:
+        $a = "dummy1"
+    condition:
+        for any section in pe.sections : (
+            $a in (
+                section.raw_data_offset..
+                section.raw_data_offset + section.raw_data_size - 1
+            )
+        )
+}
+```
+
+With dictionaries you must use two variables, one for the key and another one
+for the value:
+
+```yara
+import "pe"
+
+rule VersionInfo {
+    condition:
+        for any key, value in pe.version_info : (
+            key == "CompanyName" and value contains "Microsoft"
+        )
+}
+```
+
 ## Built-in `.len()` method
 
 YARA-X provides a `.len()` method that can be called on strings, arrays and
@@ -734,7 +786,7 @@ rule LenExample {
 {{< callout title="Notice">}}
 
 The `.len()` method is not the same as the `string.length()` function from the
-[string module](/docs/modules/string). The `.len()` method is a built-in that
+[string module]({{< ref "string.md" >}}). The `.len()` method is a built-in that
 can be called directly on any string, array or dictionary value, while
 `string.length()` is a function in the `string` module that takes a string
 argument.
@@ -744,7 +796,7 @@ argument.
 ## The "with" statement
 
 YARA-X now supports the `with` statement defined by [RFC](https://github.com/VirusTotal/yara/discussions/1783), which allows you to define identifiers
-that holds the result of a boolean expression. Each identifier is local and is
+that hold the result of an expression. Each identifier is local and is
 valid only within the `with` statement. The syntax is: 
 
 ```yara
@@ -789,11 +841,11 @@ Another usage of the `with` statement could be to avoid repeating the same
 expression multiple times in the condition. Something like:
 
 ```yara
-pe.sections[0] .name == ".text" and
+pe.sections[0].name == ".text" and
 pe.sections[0].characteristics == 0xC0000000 and
 pe.sections[0].raw_data_size == 0x2000 and
 pe.sections[0].raw_data_offset == 0x1000 and
-pe.sections[pe.number_of_sections - 1] .name == ".tls" and
+pe.sections[pe.number_of_sections - 1].name == ".tls" and
 pe.sections[pe.number_of_sections - 1].characteristics == 0xC0000000 and
 pe.sections[pe.number_of_sections - 1].raw_data_size == 0x1000 and
 pe.sections[pe.number_of_sections - 1].raw_data_offset == 0x4000
@@ -806,9 +858,9 @@ with
     fs = pe.sections[0], 
     ls = pe.sections[pe.number_of_sections - 1] : (
         fs.name == ".text" and
-        fs.name.characteristics == 0xC0000000 and
-        fs.name.raw_data_size == 0x2000 and
-        fs.name.raw_data_offset == 0x1000 and
+        fs.characteristics == 0xC0000000 and
+        fs.raw_data_size == 0x2000 and
+        fs.raw_data_offset == 0x1000 and
         ls.name == ".tls" and
         ls.characteristics == 0xC0000000 and
         ls.raw_data_size == 0x1000 and
