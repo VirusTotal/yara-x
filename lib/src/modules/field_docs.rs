@@ -220,6 +220,14 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
  (item_type FILE_ENTRY)."),
     ("lnk.ShellItem", 9, "Network location (usually a UNC path). Populated for network location
  shell items (item_type NETWORK_LOCATION)."),
+    ("lnk.TrackerData", 1, "Version of the structure. It must be 0 according to [MS-SHLLINK]."),
+    ("lnk.TrackerData", 2, "NetBIOS name of the machine where the link target was last known to reside."),
+    ("lnk.TrackerData", 3, "GUID of the volume where the link target was last known to reside."),
+    ("lnk.TrackerData", 4, "GUID that identifies the link target within the volume indicated by
+ `droid_volume_id`."),
+    ("lnk.TrackerData", 5, "GUID of the volume where the link target was originally created."),
+    ("lnk.TrackerData", 6, "GUID that identified the link target, at the time it was created, within the
+ volume indicated by `droid_birth_volume_id`."),
     ("macho.BuildTool", 1, "Identifier representing the tool utilized."),
     ("macho.BuildTool", 2, "Version string corresponding to the tool."),
     ("macho.BuildVersion", 1, "Target platform designation."),

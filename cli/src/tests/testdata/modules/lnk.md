@@ -48,12 +48,12 @@ Parses Windows Shortcut (LNK) files and exposes target paths, attributes, and sh
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `droid_birth_file_id` | `string` |  |
-| `droid_birth_volume_id` | `string` |  |
-| `droid_file_id` | `string` |  |
-| `droid_volume_id` | `string` |  |
-| `machine_id` | `string` |  |
-| `version` | `integer` |  |
+| `droid_birth_file_id` | `string` | GUID that identified the link target, at the time it was created, within the volume indicated by `droid_birth_volume_id`. |
+| `droid_birth_volume_id` | `string` | GUID of the volume where the link target was originally created. |
+| `droid_file_id` | `string` | GUID that identifies the link target within the volume indicated by `droid_volume_id`. |
+| `droid_volume_id` | `string` | GUID of the volume where the link target was last known to reside. |
+| `machine_id` | `string` | NetBIOS name of the machine where the link target was last known to reside. |
+| `version` | `integer` | Version of the structure. It must be 0 according to [MS-SHLLINK]. |
 
 ## Flags
 
