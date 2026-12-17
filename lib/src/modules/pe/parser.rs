@@ -2391,7 +2391,7 @@ impl<'a> PE<'a> {
             if c.is_ascii_control() {
                 return None;
             }
-            if matches!(c, ' ' | '"' | '*' | '<' | '>' | '?' | '|') {
+            if matches!(c, '"' | '*' | '<' | '>' | '?' | '|') {
                 return None;
             }
         }

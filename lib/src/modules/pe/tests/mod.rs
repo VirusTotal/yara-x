@@ -703,3 +703,110 @@ fn signature_cert_table_not_at_end_of_file() {
         );
     }
 }
+
+#[test]
+fn imports_dll_name_spaces() {
+    let base_pe = create_binary_from_zipped_ihex(
+        "src/modules/pe/tests/testdata/2775d97f8bdb3311ace960a42eee35dbec84b9d71a6abbacb26c14e83f5897e4.in.zip",
+    );
+
+    // Offset of `KERNEL32.dll\0\0` in this PE's import table.
+    let needle = b"KERNEL32.dll\0\0";
+    let offset = base_pe
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("KERNEL32.dll\\0\\0 not found");
+
+    // Trailing space: accepted during parsing and matched raw (case-insensitively),
+    // matching legacy YARA's behavior.
+    {
+        let mut pe = base_pe.clone();
+        pe[offset..offset + needle.len()].copy_from_slice(b"KERNEL32.dll \0");
+
+        rule_true!(
+            r#"
+            import "pe"
+            rule test {
+              condition:
+                pe.imports("kernel32.dll ") == 17 and
+                pe.imports("kernel32.dll ", "InterlockedExchange") and
+                not pe.imports("kernel32.dll", "InterlockedExchange") and
+                pe.imports(/kernel32\.dll\s*$/i, /InterlockedExchange/) == 1 and
+                defined pe.import_rva("kernel32.dll ", "InterlockedExchange") and
+                not defined pe.import_rva("kernel32.dll", "InterlockedExchange") and
+                pe.import_details[0].library_name == "KERNEL32.dll "
+            }
+            "#,
+            &pe
+        );
+    }
+
+    // Interior space: accepted as a valid DLL name.
+    {
+        let mut pe = base_pe.clone();
+        pe[offset..offset + needle.len()].copy_from_slice(b"KER EL32.dll\0\0");
+
+        rule_true!(
+            r#"
+            import "pe"
+            rule test {
+              condition:
+                pe.imports("ker el32.dll") == 17 and
+                pe.imports("ker el32.dll", "InterlockedExchange") and
+                not pe.imports("kernel32.dll", "InterlockedExchange") and
+                defined pe.import_rva("ker el32.dll", "InterlockedExchange") and
+                pe.import_details[0].library_name == "KER EL32.dll"
+            }
+            "#,
+            &pe
+        );
+    }
+
+    // Leading space: accepted during parsing and matched raw.
+    {
+        let mut pe = base_pe.clone();
+        pe[offset..offset + needle.len()].copy_from_slice(b" KERNEL32.dll\0");
+
+        rule_true!(
+            r#"
+            import "pe"
+            rule test {
+              condition:
+                pe.imports(" kernel32.dll", "InterlockedExchange") and
+                not pe.imports("kernel32.dll", "InterlockedExchange") and
+                pe.import_details[0].library_name == " KERNEL32.dll"
+            }
+            "#,
+            &pe
+        );
+    }
+
+    // Delayed import with trailing space.
+    let delayed_pe = create_binary_from_zipped_ihex(
+        "src/modules/pe/tests/testdata/079a472d22290a94ebb212aa8015cdc8dd28a968c6b4d3b88acdd58ce2d3b885.in.zip",
+    );
+    let qdb_needle = b"QDB.dll\0\0";
+    let qdb_offset = delayed_pe
+        .windows(qdb_needle.len())
+        .position(|w| w == qdb_needle)
+        .expect("QDB.dll\\0\\0 not found");
+
+    let mut pe = delayed_pe.clone();
+    pe[qdb_offset..qdb_offset + qdb_needle.len()].copy_from_slice(b"QDB.dll \0");
+
+    rule_true!(
+        r#"
+        import "pe"
+        rule test {
+          condition:
+            pe.imports(pe.IMPORT_DELAYED, "QDB.dll ", 95) and
+            pe.imports(pe.IMPORT_DELAYED, "QDB.dll ", "ord102") and
+            not pe.imports(pe.IMPORT_DELAYED, "QDB.dll", 95) and
+            pe.delayed_import_rva("QDB.dll ", 95) == 16416 and
+            pe.delayed_import_rva("QDB.dll ", "ord102") == 16412 and
+            not defined pe.delayed_import_rva("QDB.dll", 95)
+        }
+        "#,
+        &pe
+    );
+}
