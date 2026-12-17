@@ -4734,6 +4734,7 @@ fn lazy_pattern_search() {
         "(with x = uint8(filesize) : (x == #a)) or $a",
         "(for uint8(filesize) i in (1..2) : ($a)) or $a",
         "(for any i in (uint8(filesize)..#a) : (true)) or $a",
+        "(for any i in (#a..uint8(filesize)) : (true)) or $a",
         // Loops with zero iterations.
         "(for any i in (filesize..1) : ($a)) or $a",
         "(for any i in (filesize..1) : (i == #a)) or #a == 1",
@@ -4741,6 +4742,9 @@ fn lazy_pattern_search() {
         "for all i in (0, #a) : ($a)",
         "for all i in (0, 1, @a) : (#a == 1)",
         "not for any i in (0, #a) : (#a == 0)",
+        // `of` expression tuples that short-circuit before evaluating `$a`.
+        "(all of (false, $a)) or $a",
+        "(any of (true, $a)) and $a",
     ] {
         rule_true!(
             format!(

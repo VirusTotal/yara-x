@@ -211,10 +211,6 @@ pub(crate) struct ExceptionHandler {
     /// True if `throw_undef` or `throw_undef_if_non_zero` was called for this
     /// handler.
     used: bool,
-    /// True if some of the jumps to this handler can occur before the call to
-    /// `search_for_patterns` is executed. See
-    /// [`emit_lazy_call_to_search_for_patterns`].
-    used_before_search: bool,
 }
 
 /// Structure that contains information used while emitting the code that
@@ -494,15 +490,15 @@ fn emit_expr(
         }
 
         Expr::And { operands } => {
-            ctx.emit_search_for_pattern_stack.push(true);
-            emit_and(ctx, ir, operands.as_slice(), instr);
-            ctx.emit_search_for_pattern_stack.pop();
+            emit_conditional(ctx, |ctx| {
+                emit_and(ctx, ir, operands.as_slice(), instr);
+            });
         }
 
         Expr::Or { operands } => {
-            ctx.emit_search_for_pattern_stack.push(true);
-            emit_or(ctx, ir, operands.as_slice(), instr);
-            ctx.emit_search_for_pattern_stack.pop();
+            emit_conditional(ctx, |ctx| {
+                emit_or(ctx, ir, operands.as_slice(), instr);
+            });
         }
 
         Expr::Minus { operand, is_float } => {
@@ -1253,9 +1249,9 @@ fn emit_field_access(
 /// To handle this, a stack of boolean values is maintained. The top of the
 /// stack indicates whether it is necessary to emit the call to
 /// `search_for_patterns`. Once the call is emitted, the top value is set to
-/// `false`. To correctly account for short-circuiting behavior, a new `true`
-/// value is pushed onto the stack whenever an `AND` or `OR` expression is
-/// encountered.
+/// `false`. To correctly account for short-circuiting behavior, the current
+/// top value is duplicated onto the stack whenever an `AND` or `OR`
+/// expression is encountered and popped afterward.
 ///
 /// The same applies to any other code that may not be executed, like the body
 /// of a loop that can have zero iterations, the branches of a switch, or the
@@ -3359,7 +3355,6 @@ fn catch_undef(
         block_id,
         catch: Box::new(catch),
         used: false,
-        used_before_search: false,
     });
 
     let search_pending = *ctx.emit_search_for_pattern_stack.last().unwrap();
@@ -3372,18 +3367,18 @@ fn catch_undef(
     // Pop exception handler from the stack.
     let handler = ctx.exception_handler_stack.pop().unwrap();
 
-    // If `expr` calls `search_for_patterns`, the code that follows can rely on
-    // it only if there's no way of leaving `expr` before the call.
-    if !search_pending && !handler.used_before_search {
-        *ctx.emit_search_for_pattern_stack.last_mut().unwrap() = false;
-    }
-
     // Only wrap the instructions in a WASM `block` if `throw_undef` was
     // actually called targeting this handler. Otherwise, append the
     // instructions directly to `instr` to avoid creating an unnecessary block.
     if handler.used {
         instr.instr(walrus::ir::Block { seq: block_id });
     } else {
+        // Since the handler was never used, `expr` cannot exit early via an
+        // exception. If it emitted a call to `search_for_patterns`, code
+        // following `catch_undef` can rely on the search having already run.
+        if !search_pending {
+            *ctx.emit_search_for_pattern_stack.last_mut().unwrap() = false;
+        }
         let mut block_instrs = mem::take(block.instrs_mut());
         instr.instrs_mut().append(&mut block_instrs);
     }
@@ -3441,8 +3436,6 @@ fn throw_undef(ctx: &mut EmitContext, instr: &mut InstrSeqBuilder) {
     instr.br(innermost_handler.block_id);
 
     innermost_handler.used = true;
-    innermost_handler.used_before_search |=
-        *ctx.emit_search_for_pattern_stack.last().unwrap();
     ctx.exception_handler_stack.push(innermost_handler);
 }
 
@@ -3452,7 +3445,6 @@ fn throw_undef_if_non_zero(
     ctx: &mut EmitContext,
     instr: &mut InstrSeqBuilder,
 ) {
-    let search_pending = *ctx.emit_search_for_pattern_stack.last().unwrap();
     let innermost_handler = ctx
         .exception_handler_stack
         .last_mut()
@@ -3460,7 +3452,6 @@ fn throw_undef_if_non_zero(
 
     instr.br_if(innermost_handler.block_id);
     innermost_handler.used = true;
-    innermost_handler.used_before_search |= search_pending;
 }
 
 /// Similar to [`throw_undef`], but throws the exception if the top of the
