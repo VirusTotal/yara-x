@@ -490,15 +490,11 @@ fn emit_expr(
         }
 
         Expr::And { operands } => {
-            emit_conditional(ctx, |ctx| {
-                emit_and(ctx, ir, operands.as_slice(), instr);
-            });
+            emit_and(ctx, ir, operands.as_slice(), instr);
         }
 
         Expr::Or { operands } => {
-            emit_conditional(ctx, |ctx| {
-                emit_or(ctx, ir, operands.as_slice(), instr);
-            });
+            emit_or(ctx, ir, operands.as_slice(), instr);
         }
 
         Expr::Minus { operand, is_float } => {
@@ -984,18 +980,30 @@ fn emit_or(
             let or_end = block.id();
             block.block(None, |or_true_block| {
                 let or_true = or_true_block.id();
-                for operand in operands.iter() {
+                let mut emit_operand = |ctx: &mut EmitContext, operand| {
                     catch_undef(
                         ctx,
                         None,
                         or_true_block,
                         |ctx, instr| {
-                            emit_bool_expr(ctx, ir, *operand, instr);
+                            emit_bool_expr(ctx, ir, operand, instr);
                             instr.br_if(or_true);
                         },
                         |_, _| {},
                     );
+                };
+
+                // The first operand is always executed; the remaining ones may
+                // be skipped if an earlier operand evaluates to true.
+                if let Some((first, rest)) = operands.split_first() {
+                    emit_operand(ctx, *first);
+                    emit_conditional(ctx, |ctx| {
+                        for operand in rest {
+                            emit_operand(ctx, *operand);
+                        }
+                    });
                 }
+
                 or_true_block.i32_const(0);
                 or_true_block.br(or_end);
             });
@@ -1249,13 +1257,11 @@ fn emit_field_access(
 /// To handle this, a stack of boolean values is maintained. The top of the
 /// stack indicates whether it is necessary to emit the call to
 /// `search_for_patterns`. Once the call is emitted, the top value is set to
-/// `false`. To correctly account for short-circuiting behavior, the current
-/// top value is duplicated onto the stack whenever an `AND` or `OR`
-/// expression is encountered and popped afterward.
-///
-/// The same applies to any other code that may not be executed, like the body
-/// of a loop that can have zero iterations, the branches of a switch, or the
-/// code that follows an undefined value. For example:
+/// `false`. Whenever code that may not be executed at runtime is emitted —
+/// such as the remaining operands of a short-circuiting `OR`, the body of a
+/// loop that can have zero iterations, the branches of a switch, or the body
+/// of a `catch_undef` that can exit early — the current top value is pushed
+/// onto the stack and popped afterward. For example:
 ///
 /// ```text
 /// (for any s in pe.sections : ($a)) or $b
