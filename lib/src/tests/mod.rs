@@ -4801,6 +4801,67 @@ fn lazy_pattern_search() {
 }
 
 #[test]
+fn of_with_undefined_anchor() {
+    // `uint8(filesize)` is undefined, and therefore the whole `of` statement
+    // is undefined, no matter the quantifier.
+    for expr in [
+        "any of them at uint8(filesize)",
+        "all of them at uint8(filesize)",
+        "none of them at uint8(filesize)",
+        "1 of them at uint8(filesize)",
+        "any of them in (0..uint8(filesize))",
+        "none of them in (0..uint8(filesize))",
+        "none of them in (uint8(filesize)..filesize)",
+    ] {
+        for condition in [
+            expr.to_string(),
+            format!("not {expr}"),
+            format!("defined ({expr})"),
+        ] {
+            rule_false!(
+                format!(
+                    r#"
+                    rule test {{
+                      strings:
+                        $a = "foo"
+                        $b = "bar"
+                      condition:
+                        {condition}
+                    }}
+                    "#
+                )
+                .as_str(),
+                b"foobar"
+            );
+        }
+    }
+
+    // The anchor is not constant, but it's defined.
+    for condition in [
+        "any of them at filesize - 3",
+        "none of them at filesize - 1",
+        "none of them in (1..filesize - 4)",
+        "not none of them at filesize - 3",
+    ] {
+        rule_true!(
+            format!(
+                r#"
+                rule test {{
+                  strings:
+                    $a = "foo"
+                    $b = "bar"
+                  condition:
+                    {condition}
+                }}
+                "#
+            )
+            .as_str(),
+            b"foobar"
+        );
+    }
+}
+
+#[test]
 fn of() {
     condition_true!(r#"any of (false, true)"#);
     condition_true!(r#"all of (true, true)"#);

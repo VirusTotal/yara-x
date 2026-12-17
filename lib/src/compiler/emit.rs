@@ -1867,6 +1867,24 @@ fn emit_of_pattern_set_with_loop(
     let num_patterns = of.items.len();
     let mut patterns = of.items.iter();
 
+    // If the anchor is undefined the whole `of` statement is undefined, but
+    // an undefined value raised from the loop's body only makes the current
+    // iteration false, and `none of them at <undefined>` would be true. For
+    // that reason anchors that are not constant are evaluated once before the
+    // loop, where undefined values are propagated. The result is discarded.
+    let anchor_exprs = match &of.anchor {
+        MatchAnchor::None => vec![],
+        MatchAnchor::At(offset) => vec![*offset],
+        MatchAnchor::In(range) => vec![range.lower_bound, range.upper_bound],
+    };
+
+    for expr in anchor_exprs {
+        if ir.get(expr).try_as_const_integer().is_none() {
+            emit_expr(ctx, ir, expr, instr);
+            instr.drop();
+        }
+    }
+
     emit_for(
         ctx,
         ir,
