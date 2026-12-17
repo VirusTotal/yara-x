@@ -4723,6 +4723,43 @@ fn of_zero_quantifier() {
 }
 
 #[test]
+fn lazy_pattern_search() {
+    // The search for patterns is triggered by the first expression that needs
+    // it. In all these conditions the first one that mentions `$a` may not be
+    // evaluated, and the search must be triggered by some other.
+    for condition in [
+        // Undefined value before the first use of `$a`.
+        "uint8(filesize) == #a or $a",
+        "not defined (uint8(filesize) + #a) and $a",
+        "(with x = uint8(filesize) : (x == #a)) or $a",
+        "(for uint8(filesize) i in (1..2) : ($a)) or $a",
+        "(for any i in (uint8(filesize)..#a) : (true)) or $a",
+        "(for any i in (#a..uint8(filesize)) : (true)) or $a",
+        // Loops with zero iterations.
+        "(for any i in (filesize..1) : ($a)) or $a",
+        "(for any i in (filesize..1) : (i == #a)) or #a == 1",
+        // `#a` and `@a` are evaluated in the last iteration only.
+        "for all i in (0, #a) : ($a)",
+        "for all i in (0, 1, @a) : (#a == 1)",
+        "not for any i in (0, #a) : (#a == 0)",
+        // `of` expression tuples that short-circuit before evaluating `$a`.
+        "(all of (false, $a)) or $a",
+        "(any of (true, $a)) and $a",
+    ] {
+        rule_true!(
+            format!(
+                r#"rule test {{
+                    strings: $a = "foo"
+                    condition: {condition}
+                }}"#
+            )
+            .as_str(),
+            b"foobar"
+        );
+    }
+}
+
+#[test]
 fn of() {
     condition_true!(r#"any of (false, true)"#);
     condition_true!(r#"all of (true, true)"#);

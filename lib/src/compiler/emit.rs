@@ -490,15 +490,11 @@ fn emit_expr(
         }
 
         Expr::And { operands } => {
-            ctx.emit_search_for_pattern_stack.push(true);
             emit_and(ctx, ir, operands.as_slice(), instr);
-            ctx.emit_search_for_pattern_stack.pop();
         }
 
         Expr::Or { operands } => {
-            ctx.emit_search_for_pattern_stack.push(true);
             emit_or(ctx, ir, operands.as_slice(), instr);
-            ctx.emit_search_for_pattern_stack.pop();
         }
 
         Expr::Minus { operand, is_float } => {
@@ -984,18 +980,30 @@ fn emit_or(
             let or_end = block.id();
             block.block(None, |or_true_block| {
                 let or_true = or_true_block.id();
-                for operand in operands.iter() {
+                let mut emit_operand = |ctx: &mut EmitContext, operand| {
                     catch_undef(
                         ctx,
                         None,
                         or_true_block,
                         |ctx, instr| {
-                            emit_bool_expr(ctx, ir, *operand, instr);
+                            emit_bool_expr(ctx, ir, operand, instr);
                             instr.br_if(or_true);
                         },
                         |_, _| {},
                     );
+                };
+
+                // The first operand is always executed; the remaining ones may
+                // be skipped if an earlier operand evaluates to true.
+                if let Some((first, rest)) = operands.split_first() {
+                    emit_operand(ctx, *first);
+                    emit_conditional(ctx, |ctx| {
+                        for operand in rest {
+                            emit_operand(ctx, *operand);
+                        }
+                    });
                 }
+
                 or_true_block.i32_const(0);
                 or_true_block.br(or_end);
             });
@@ -1249,9 +1257,18 @@ fn emit_field_access(
 /// To handle this, a stack of boolean values is maintained. The top of the
 /// stack indicates whether it is necessary to emit the call to
 /// `search_for_patterns`. Once the call is emitted, the top value is set to
-/// `false`. To correctly account for short-circuiting behavior, a new `true`
-/// value is pushed onto the stack whenever an `AND` or `OR` expression is
-/// encountered.
+/// `false`. Whenever code that may not be executed at runtime is emitted —
+/// such as the remaining operands of a short-circuiting `OR`, the body of a
+/// loop that can have zero iterations, the branches of a switch, or the body
+/// of a `catch_undef` that can exit early — the current top value is pushed
+/// onto the stack and popped afterward. For example:
+///
+/// ```text
+/// (for any s in pe.sections : ($a)) or $b
+/// ```
+///
+/// If `pe.sections` is empty `$a` is never evaluated, and `$b` is the one that
+/// must trigger the search. See [`emit_conditional`] and [`catch_undef`].
 fn emit_lazy_call_to_search_for_patterns(
     ctx: &mut EmitContext,
     instr: &mut InstrSeqBuilder,
@@ -1274,6 +1291,21 @@ fn emit_lazy_call_to_search_for_patterns(
         let top = ctx.emit_search_for_pattern_stack.last_mut().unwrap();
         *top = false;
     }
+}
+
+/// Emits code that may not be executed at runtime.
+///
+/// Calls to `search_for_patterns` emitted by `f` are not taken into account by
+/// the code that comes after, because they are not guaranteed to be executed.
+fn emit_conditional<R>(
+    ctx: &mut EmitContext,
+    f: impl FnOnce(&mut EmitContext) -> R,
+) -> R {
+    let top = *ctx.emit_search_for_pattern_stack.last().unwrap();
+    ctx.emit_search_for_pattern_stack.push(top);
+    let result = f(ctx);
+    ctx.emit_search_for_pattern_stack.pop();
+    result
 }
 
 fn emit_pattern_match(
@@ -2419,6 +2451,11 @@ fn emit_for<I, B, C, A>(
 
         loop_init(ctx, instr, n, loop_end);
 
+        // `loop_init` jumps to `loop_end` if there's nothing to iterate, so
+        // the code emitted from this point on may not be executed.
+        let top = *ctx.emit_search_for_pattern_stack.last().unwrap();
+        ctx.emit_search_for_pattern_stack.push(top);
+
         // Initialize `i` to zero.
         set_var(ctx, instr, i, |_, instr| {
             instr.i64_const(0);
@@ -2643,6 +2680,8 @@ fn emit_for<I, B, C, A>(
             }
         });
 
+        ctx.emit_search_for_pattern_stack.pop();
+
         // If this point is reached we have iterated over the whole range 0..n
         // without breaking out of the loop early.
         match quantifier {
@@ -2784,7 +2823,9 @@ fn emit_switch<F>(
     let mut branch_exprs = VecDeque::new();
     let mut branch_expr = instr.dangling_instr_seq(None);
 
-    while branch_generator(ctx, &mut branch_expr) {
+    // Only one of the branches is executed.
+    while emit_conditional(ctx, |ctx| branch_generator(ctx, &mut branch_expr))
+    {
         branch_exprs.push_back(branch_expr.id());
         branch_expr = instr.dangling_instr_seq(None);
     }
@@ -3321,7 +3362,13 @@ fn catch_undef(
         catch: Box::new(catch),
         used: false,
     });
+
+    let search_pending = *ctx.emit_search_for_pattern_stack.last().unwrap();
+    ctx.emit_search_for_pattern_stack.push(search_pending);
+
     expr(ctx, &mut block);
+
+    let search_pending = ctx.emit_search_for_pattern_stack.pop().unwrap();
 
     // Pop exception handler from the stack.
     let handler = ctx.exception_handler_stack.pop().unwrap();
@@ -3332,6 +3379,12 @@ fn catch_undef(
     if handler.used {
         instr.instr(walrus::ir::Block { seq: block_id });
     } else {
+        // Since the handler was never used, `expr` cannot exit early via an
+        // exception. If it emitted a call to `search_for_patterns`, code
+        // following `catch_undef` can rely on the search having already run.
+        if !search_pending {
+            *ctx.emit_search_for_pattern_stack.last_mut().unwrap() = false;
+        }
         let mut block_instrs = mem::take(block.instrs_mut());
         instr.instrs_mut().append(&mut block_instrs);
     }
