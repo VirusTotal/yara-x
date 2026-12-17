@@ -1872,16 +1872,19 @@ fn emit_of_pattern_set_with_loop(
     // iteration false, and `none of them at <undefined>` would be true. For
     // that reason anchors that are not constant are evaluated once before the
     // loop, where undefined values are propagated. The result is discarded.
-    let anchor_exprs = match &of.anchor {
-        MatchAnchor::None => vec![],
-        MatchAnchor::At(offset) => vec![*offset],
-        MatchAnchor::In(range) => vec![range.lower_bound, range.upper_bound],
-    };
-
-    for expr in anchor_exprs {
-        if ir.get(expr).try_as_const_integer().is_none() {
+    let mut check_anchor = |expr| {
+        if !matches!(ir.get(expr), Expr::Const(_)) {
             emit_expr(ctx, ir, expr, instr);
             instr.drop();
+        }
+    };
+
+    match &of.anchor {
+        MatchAnchor::None => {}
+        MatchAnchor::At(offset) => check_anchor(*offset),
+        MatchAnchor::In(range) => {
+            check_anchor(range.lower_bound);
+            check_anchor(range.upper_bound);
         }
     }
 
