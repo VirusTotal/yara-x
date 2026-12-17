@@ -3007,6 +3007,47 @@ fn regexp_wide() {
 }
 
 #[test]
+fn wide_chained_gaps() {
+    // The gaps in these patterns are large enough for splitting the pattern
+    // in two. They are expressed in characters, not in bytes.
+    let wide = |gap: usize| -> Vec<u8> {
+        let text = format!("abcd{}wxyz", ".".repeat(gap));
+        text.bytes().flat_map(|b| [b, 0]).collect()
+    };
+
+    let bounded = r#"
+        rule test {
+          strings: $a = /abcd.{250,300}wxyz/s wide
+          condition: $a
+        }"#;
+
+    rule_false!(bounded, wide(150).as_slice());
+    rule_false!(bounded, wide(249).as_slice());
+    rule_true!(bounded, wide(250).as_slice());
+    rule_true!(bounded, wide(300).as_slice());
+    rule_false!(bounded, wide(301).as_slice());
+
+    let unbounded = r#"
+        rule test {
+          strings: $a = /abcd.{250,}wxy[yz]/s wide
+          condition: $a
+        }"#;
+
+    rule_false!(unbounded, wide(249).as_slice());
+    rule_true!(unbounded, wide(250).as_slice());
+
+    let ascii_wide = r#"
+        rule test {
+          strings: $a = /abcd.{0,300}wxyz/s ascii wide
+          condition: $a
+        }"#;
+
+    rule_true!(ascii_wide, wide(300).as_slice());
+    rule_true!(ascii_wide, format!("abcd{}wxyz", ".".repeat(300)).as_bytes());
+    rule_false!(ascii_wide, format!("abcd{}wxyz", ".".repeat(301)).as_bytes());
+}
+
+#[test]
 fn hex_large_jumps() {
     rule_true!(
         r#"rule test {

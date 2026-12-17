@@ -56,6 +56,24 @@ impl ChainedPatternGap {
             }
         }
     }
+
+    /// Returns the gap that corresponds to this one in the wide version of
+    /// the pattern.
+    ///
+    /// Gaps are expressed in characters, but the distance between two chained
+    /// sub-patterns is measured in bytes. In wide patterns each character
+    /// takes two bytes.
+    pub fn make_wide(&self) -> Self {
+        match self {
+            ChainedPatternGap::Bounded(range) => ChainedPatternGap::Bounded(
+                range.start().saturating_mul(2)
+                    ..=range.end().saturating_mul(2),
+            ),
+            ChainedPatternGap::Unbounded(range) => {
+                ChainedPatternGap::Unbounded(range.start.saturating_mul(2)..)
+            }
+        }
+    }
 }
 
 /// A patterns that is chained to another one.
