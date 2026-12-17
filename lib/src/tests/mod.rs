@@ -4770,6 +4770,17 @@ fn of() {
     condition_true!(r#"none of (1 == 0, 2 == 0)"#);
     condition_true!(r#"all of (1 == 1, 2 == 2)"#);
 
+    // `uint8(filesize)` is undefined. An undefined item counts as false, no
+    // matter its position in the tuple.
+    condition_true!("any of (uint8(filesize) == 0, true)");
+    condition_true!("any of (true, uint8(filesize) == 0)");
+    condition_true!("2 of (uint8(filesize) == 0, true, true)");
+    condition_true!("50% of (uint8(filesize) == 0, true)");
+    condition_true!("none of (uint8(filesize) == 0, false)");
+    condition_false!("any of (uint8(filesize) == 0, false)");
+    condition_false!("all of (uint8(filesize) == 0, true)");
+    condition_false!("none of (uint8(filesize) == 0, true)");
+
     condition_true!(
         r#"
         all of (
