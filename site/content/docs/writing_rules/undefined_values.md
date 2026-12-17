@@ -49,7 +49,7 @@ If the expression in the condition is `undefined`, it would be translated
 to `false` and the rule won't match.
 
 Boolean operators `and` and `or` will treat `undefined` operands as `false`,
-Which means that:
+which means that:
 
 * `undefined` and `true` is `false`
 * `undefined` and `false` is `false`
@@ -71,3 +71,51 @@ files.
 To check if some expression is defined use unary operator `defined`. Example:
 
 `defined pe.entry_point`
+
+## Undefined values in `of` and `for`
+
+The `of` statement treats undefined items as `false` when it receives a list of
+boolean expressions, and the `for` statement does the same with the expression
+that is evaluated in each iteration. For instance, in a non-PE file:
+
+| Expression | Result |
+| --- | --- |
+| `any of (pe.entry_point == 0x1000, filesize > 0)` | `true`, the second item is `true` |
+| `all of (pe.entry_point == 0x1000, filesize > 0)` | `false` |
+| `none of (pe.entry_point == 0x1000, pe.entry_point == 0x2000)` | `true`, both items count as `false` |
+| `for any i in (1..2) : (pe.entry_point == i)` | `false` |
+| `for none i in (1..2) : (pe.entry_point == i)` | `true` |
+
+When what's undefined is the range or the array that the loop iterates, the
+result of the loop is `false`, no matter if it uses `any`, `all` or `none`. These
+loops are `false` in a non-PE file:
+
+```
+for all i in (0..pe.number_of_sections - 1) : (pe.sections[i].raw_data_size > 0)
+for none section in pe.sections : (section.name == ".text")
+```
+
+In all these cases the result is `true` or `false`, but never `undefined`. This is
+important when you use the `not` operator, because the negation of `false` is
+`true`. This rule matches every non-PE file:
+
+```yara
+import "pe"
+
+rule NoTextSection {
+    condition:
+        not for any section in pe.sections : (section.name == ".text")
+}
+```
+
+If the rule is intended for PE files only, say it explicitly:
+
+```yara
+import "pe"
+
+rule NoTextSection {
+    condition:
+        pe.is_pe and
+        not for any section in pe.sections : (section.name == ".text")
+}
+```
