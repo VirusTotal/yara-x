@@ -546,6 +546,7 @@ mod test {
         AddResult, Match, MatchList, PatternMatches,
     };
     use std::ops::Range;
+    use std::ops::RangeInclusive;
 
     #[test]
     fn match_list() {
@@ -579,8 +580,8 @@ mod test {
         // Negative and reversed ranges.
         assert!(!ml.has_match_in_range(-10..=-1));
         assert_eq!(ml.matches_in_range(-10..=-1), 0);
-        assert!(!ml.has_match_in_range(30..=10));
-        assert_eq!(ml.matches_in_range(30..=10), 0);
+        assert!(!ml.has_match_in_range(RangeInclusive::new(30, 10)));
+        assert_eq!(ml.matches_in_range(RangeInclusive::new(30, 10)), 0);
 
         // Negative start clamping to 0.
         assert!(ml.has_match_in_range(-5..=10));

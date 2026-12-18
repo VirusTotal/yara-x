@@ -4,7 +4,6 @@ use assert_cmd::{Command, cargo_bin};
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use predicates::prelude::*;
-use serde_json;
 
 #[test]
 fn always_true() {
