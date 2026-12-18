@@ -33,7 +33,8 @@ use crate::re::thompson::PikeVM;
 #[cfg(feature = "rules-profiling")]
 use crate::scanner::ProfilingData;
 use crate::scanner::matches::{
-    AddResult, Match, PatternMatches, UnconfirmedMatch, UnconfirmedMatches,
+    AddResult, Match, MatchList, PatternMatches, UnconfirmedMatch,
+    UnconfirmedMatches,
 };
 use crate::scanner::{DataSnippets, ScanError, ScannedData};
 use crate::scanner::{HEARTBEAT_COUNTER, INIT_HEARTBEAT};
@@ -110,6 +111,21 @@ impl MatchTracker<'_> {
     #[inline]
     pub(crate) fn deadline_reached(&self) -> bool {
         HEARTBEAT_COUNTER.load(Ordering::Relaxed) >= self.deadline
+    }
+
+    /// Returns the list of matches for `pattern_id`, avoiding a hash map
+    /// lookup when the pattern has not matched during the current scan.
+    #[inline]
+    pub(crate) fn get_matches(
+        &self,
+        pattern_id: PatternId,
+    ) -> Option<&MatchList> {
+        if !self.has_pattern_matches
+            || !self.matching_patterns[usize::from(pattern_id)]
+        {
+            return None;
+        }
+        self.pattern_matches.get(pattern_id)
     }
 }
 
