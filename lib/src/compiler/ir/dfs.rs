@@ -385,7 +385,22 @@ pub(super) fn dfs_common(
         }
 
         Expr::OfPatternSet(of_pattern_set) => {
-            push_anchor(&of_pattern_set.anchor, stack);
+            match &of_pattern_set.anchor {
+                crate::compiler::ir::OfAnchor::None => {}
+                crate::compiler::ir::OfAnchor::At { offset, .. } => {
+                    stack.push(Event::Enter((*offset, EventContext::None)));
+                }
+                crate::compiler::ir::OfAnchor::In { range, .. } => {
+                    stack.push(Event::Enter((
+                        range.upper_bound,
+                        EventContext::None,
+                    )));
+                    stack.push(Event::Enter((
+                        range.lower_bound,
+                        EventContext::None,
+                    )));
+                }
+            }
             push_quantifier(&of_pattern_set.quantifier, stack);
         }
 
