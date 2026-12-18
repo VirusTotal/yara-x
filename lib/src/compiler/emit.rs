@@ -22,8 +22,8 @@ use walrus::ir::{
 use walrus::{FunctionId, InstrSeqBuilder, ValType};
 
 use crate::compiler::ir::{
-    Expr, ExprId, ForIn, ForOf, IR, Iterable, MatchAnchor, PatternIdx,
-    Quantifier,
+    Expr, ExprId, ForIn, ForOf, IR, Iterable, MatchAnchor, OfAnchor,
+    PatternIdx, Quantifier,
 };
 use crate::compiler::{
     FieldAccess, ForVars, LiteralId, OfExprTuple, OfPatternSet, PatternId,
@@ -1729,7 +1729,7 @@ fn emit_of_pattern_set(
     // match. All remaining cases must be evaluated by emitting a loop.
     match (&of.quantifier, &of.items, &of.anchor) {
         // `any of them`
-        (Quantifier::Any, _, MatchAnchor::None) => {
+        (Quantifier::Any, _, OfAnchor::None) => {
             if ranges.len() == 1 {
                 let range = ranges.pop().unwrap();
                 let start: i32 = (*range.start()).into();
@@ -1783,7 +1783,7 @@ fn emit_of_pattern_set(
             }
         }
         // `all of them`
-        (Quantifier::All, _, MatchAnchor::None) => {
+        (Quantifier::All, _, OfAnchor::None) => {
             if ranges.len() == 1 {
                 let range = ranges.pop().unwrap();
                 let start: i32 = (*range.start()).into();
@@ -1838,7 +1838,7 @@ fn emit_of_pattern_set(
         }
         // `n of them` but all the pattern IDs are contiguous (there's a
         // single range)
-        (Quantifier::Expr(quantifier), _, MatchAnchor::None)
+        (Quantifier::Expr(quantifier), _, OfAnchor::None)
             if ranges.len() == 1 =>
         {
             let range = ranges.pop().unwrap();
@@ -1866,6 +1866,33 @@ fn emit_of_pattern_set_with_loop(
 
     let num_patterns = of.items.len();
     let mut patterns = of.items.iter();
+
+    // Evaluate non-constant anchor expressions once before the loop and store
+    // them in variables. This avoids re-evaluating them on every iteration and
+    // ensures undefined anchors propagate out of the `of` statement instead of
+    // being swallowed by the per-iteration `catch_undef` inside `emit_for`.
+    match &of.anchor {
+        OfAnchor::None => {}
+        OfAnchor::At { offset, var } => {
+            if let Some(var) = var {
+                set_var(ctx, instr, *var, |ctx, instr| {
+                    emit_expr(ctx, ir, *offset, instr);
+                });
+            }
+        }
+        OfAnchor::In { range, lower_bound_var, upper_bound_var } => {
+            if let Some(var) = lower_bound_var {
+                set_var(ctx, instr, *var, |ctx, instr| {
+                    emit_expr(ctx, ir, range.lower_bound, instr);
+                });
+            }
+            if let Some(var) = upper_bound_var {
+                set_var(ctx, instr, *var, |ctx, instr| {
+                    emit_expr(ctx, ir, range.upper_bound, instr);
+                });
+            }
+        }
+    }
 
     emit_for(
         ctx,
@@ -1900,18 +1927,30 @@ fn emit_of_pattern_set_with_loop(
             instr.unop(UnaryOp::I32WrapI64);
 
             match &of.anchor {
-                MatchAnchor::None => {
+                OfAnchor::None => {
                     instr.call(ctx.wasm_symbols.check_for_pattern_match);
                 }
-                MatchAnchor::At(offset) => {
-                    emit_expr(ctx, ir, *offset, instr);
+                OfAnchor::At { offset, var } => {
+                    if let Some(var) = var {
+                        load_var(ctx, instr, *var);
+                    } else {
+                        emit_expr(ctx, ir, *offset, instr);
+                    }
                     instr.call(ctx.function_id(
                         wasm::export__is_pat_match_at.mangled_name,
                     ));
                 }
-                MatchAnchor::In(range) => {
-                    emit_expr(ctx, ir, range.lower_bound, instr);
-                    emit_expr(ctx, ir, range.upper_bound, instr);
+                OfAnchor::In { range, lower_bound_var, upper_bound_var } => {
+                    if let Some(var) = lower_bound_var {
+                        load_var(ctx, instr, *var);
+                    } else {
+                        emit_expr(ctx, ir, range.lower_bound, instr);
+                    }
+                    if let Some(var) = upper_bound_var {
+                        load_var(ctx, instr, *var);
+                    } else {
+                        emit_expr(ctx, ir, range.upper_bound, instr);
+                    }
                     instr.call(ctx.function_id(
                         wasm::export__is_pat_match_in.mangled_name,
                     ));

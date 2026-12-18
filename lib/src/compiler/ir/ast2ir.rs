@@ -30,8 +30,9 @@ use crate::compiler::errors::{
 };
 use crate::compiler::ir::hex2hir::hex_pattern_hir_from_ast;
 use crate::compiler::ir::{
-    Error, Expr, ExprId, Iterable, LiteralPattern, MatchAnchor, Pattern,
-    PatternFlags, PatternInRule, Quantifier, Range, RegexpPattern, dfs,
+    Error, Expr, ExprId, Iterable, LiteralPattern, MatchAnchor, OfAnchor,
+    Pattern, PatternFlags, PatternInRule, Quantifier, Range, RegexpPattern,
+    dfs,
 };
 use crate::compiler::report::{Level, ReportBuilder};
 use crate::compiler::{
@@ -1105,7 +1106,7 @@ fn anchor_patterns(ctx: &mut CompileContext) {
                     // `<quantifier> of (<pattern set>) at <expr>`: anchor all
                     // patterns in the set if `<expr>` is a constant, or mark
                     // them non-anchorable otherwise.
-                    MatchAnchor::At(expr) => {
+                    OfAnchor::At { offset: expr, .. } => {
                         let anchor_at =
                             ctx.ir.get(expr).try_as_const_integer().and_then(
                                 |offset| usize::try_from(offset).ok(),
@@ -1124,7 +1125,7 @@ fn anchor_patterns(ctx: &mut CompileContext) {
                     // `all of them`): keep any pattern that has a top-level
                     // anchor (such as `$dollar` in `all of them and $dollar at 0`)
                     // anchorable, and mark the rest non-anchorable.
-                    MatchAnchor::None => {
+                    OfAnchor::None => {
                         for pattern in &of.items {
                             if top_level_anchors[pattern.as_usize()].is_none()
                             {
@@ -1136,7 +1137,7 @@ fn anchor_patterns(ctx: &mut CompileContext) {
                     // `<quantifier> of (<pattern set>) in (..)`: all patterns
                     // in the set can match anywhere within the range and must
                     // be marked non-anchorable.
-                    _ => {
+                    OfAnchor::In { .. } => {
                         for pattern in &of.items {
                             ctx.current_rule_patterns[pattern.as_usize()]
                                 .make_non_anchorable();
@@ -1259,11 +1260,20 @@ fn of_expr_from_ast<'src>(
     ctx: &mut CompileContext<'_, 'src>,
     of: &ast::Of<'src>,
 ) -> Result<ExprId, CompileError> {
-    // Reserve the loop's stack frame before compiling `quantifier` because
-    // `for_vars` (`n` and `i`) are already live in `emit_for` when `quantifier`
-    // is evaluated; see `for_in_expr_from_ast` for details.
-    let mut stack_frame =
-        ctx.vars.new_frame(VarStack::OF_FRAME_SIZE).ok_or_else(|| {
+    let anchor_vars_count = match &of.anchor {
+        None => 0,
+        Some(ast::MatchAnchor::At(_)) => 1,
+        Some(ast::MatchAnchor::In(_)) => 2,
+    };
+
+    // Reserve the loop's stack frame before compiling `quantifier` and
+    // `anchor` because `for_vars` and `anchor_vars` are live while
+    // `quantifier` and the loop body are evaluated; see `for_in_expr_from_ast`
+    // for details.
+    let mut stack_frame = ctx
+        .vars
+        .new_frame(VarStack::OF_FRAME_SIZE + anchor_vars_count)
+        .ok_or_else(|| {
             TooManyVariables::build(
                 ctx.report_builder,
                 ctx.report_builder.span_to_code_loc(of.span()),
@@ -1400,25 +1410,45 @@ fn of_expr_from_ast<'src>(
 
     let anchor = anchor_from_ast(ctx, &of.anchor)?;
 
-    if !matches!(anchor, MatchAnchor::None)
-        && let OfItems::PatternSet(ref pattern_set) = items
-    {
-        for &pattern_idx in pattern_set {
-            ctx.current_rule_patterns[pattern_idx.as_usize()]
-                .disallow_fast_scan();
-        }
-    }
-
-    ctx.vars.unwind(&stack_frame);
-
     let expr = match items {
         // `x of (<boolean expr>, <boolean expr>, ...)`
         OfItems::BoolExprTuple(exprs) => {
+            ctx.vars.unwind(&stack_frame);
             ctx.ir.of_expr_tuple(quantifier, for_vars, exprs, anchor)
         }
         // `x of them`, `x of ($a*, $b)`
         OfItems::PatternSet(pattern_set) => {
-            ctx.ir.of_pattern_set(quantifier, for_vars, pattern_set, anchor)
+            if !matches!(anchor, MatchAnchor::None) {
+                for &pattern_idx in &pattern_set {
+                    ctx.current_rule_patterns[pattern_idx.as_usize()]
+                        .disallow_fast_scan();
+                }
+            }
+
+            let of_anchor = match anchor {
+                MatchAnchor::None => OfAnchor::None,
+                MatchAnchor::At(offset) => OfAnchor::At {
+                    offset,
+                    var: (!matches!(ctx.ir.get(offset), Expr::Const(_)))
+                        .then(|| stack_frame.new_var(Type::Integer)),
+                },
+                MatchAnchor::In(range) => OfAnchor::In {
+                    lower_bound_var: (!matches!(
+                        ctx.ir.get(range.lower_bound),
+                        Expr::Const(_)
+                    ))
+                    .then(|| stack_frame.new_var(Type::Integer)),
+                    upper_bound_var: (!matches!(
+                        ctx.ir.get(range.upper_bound),
+                        Expr::Const(_)
+                    ))
+                    .then(|| stack_frame.new_var(Type::Integer)),
+                    range,
+                },
+            };
+
+            ctx.vars.unwind(&stack_frame);
+            ctx.ir.of_pattern_set(quantifier, for_vars, pattern_set, of_anchor)
         }
     };
 
