@@ -2297,3 +2297,69 @@ fn console_log_borrowed_bufwriter() {
     }
     assert_eq!(block_log, b"console output:\nhello from the rule\n");
 }
+
+#[test]
+fn disabled_patterns_reset_and_ac_early_exit() {
+    // 1. Teddy path: fast_scan disables all patterns early, and subsequent
+    //    scans properly reset `disabled_patterns` and `num_disabled_patterns`.
+    let rules = crate::compile(
+        r#"
+        rule t {
+            strings:
+                $a = "NEEDLE_ONE"
+                $b = "NEEDLE_TWO"
+            condition:
+                $a and $b
+        }
+        "#,
+    )
+    .unwrap();
+    let mut scanner = Scanner::new(&rules);
+    scanner.fast_scan(true);
+
+    let mut data = b"NEEDLE_ONE_NEEDLE_TWO".to_vec();
+    data.resize(4096, b'A');
+    assert_eq!(scanner.scan(&data).unwrap().matching_rules().len(), 1);
+    assert_eq!(scanner.scan(b"NEEDLE_ONE").unwrap().matching_rules().len(), 0);
+    assert_eq!(scanner.scan(&data).unwrap().matching_rules().len(), 1);
+
+    // 2. Daachorse path (>64 atoms): fast_scan disables all patterns mid-scan.
+    let mut src = String::from("rule many { strings:\n");
+    let mut payload = Vec::new();
+    for i in 0..70 {
+        let pat = format!("PAT_{i:03}_MARKER");
+        src.push_str(&format!("  $p{i} = \"{pat}\"\n"));
+        payload.extend_from_slice(pat.as_bytes());
+        payload.push(b' ');
+    }
+    src.push_str("condition: all of them }");
+    payload.resize(8192, b'Z');
+
+    let rules = crate::compile(src.as_str()).unwrap();
+    let mut scanner = Scanner::new(&rules);
+    scanner.fast_scan(true);
+    assert_eq!(scanner.scan(&payload).unwrap().matching_rules().len(), 1);
+    assert_eq!(scanner.scan(b"nothing").unwrap().matching_rules().len(), 0);
+    assert_eq!(scanner.scan(&payload).unwrap().matching_rules().len(), 1);
+
+    // 3. Regex filesize_bounds disabling all patterns on scan 1 and resetting
+    //    for scan 2.
+    let rules = crate::compile(
+        r#"
+        rule bounded {
+            strings:
+                $a = /hello_[0-9]+_world/
+            condition:
+                $a and filesize < 100
+        }
+        "#,
+    )
+    .unwrap();
+    let mut scanner = Scanner::new(&rules);
+    let large = vec![b'x'; 200];
+    assert_eq!(scanner.scan(&large).unwrap().matching_rules().len(), 0);
+    assert_eq!(
+        scanner.scan(b"hello_42_world").unwrap().matching_rules().len(),
+        1
+    );
+}

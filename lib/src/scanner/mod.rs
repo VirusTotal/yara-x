@@ -237,6 +237,8 @@ impl<'r> Scanner<'r> {
             )
         });
 
+        wasm_store.epoch_deadline_callback(|_| Err(ScanError::Timeout.into()));
+
         // Instantiate the module. This takes the wasm code provided by the
         // `wasm_mod` function and links its imported functions with the
         // implementations that YARA provides.
@@ -729,8 +731,6 @@ impl<'r> Scanner<'r> {
         // will abort if the deadline is reached while the function is being
         // executed.
         self.wasm_store.set_epoch_deadline(timeout_secs);
-        self.wasm_store
-            .epoch_deadline_callback(|_| Err(ScanError::Timeout.into()));
     }
 
     /// Sets the value of the global variable `filesize`.

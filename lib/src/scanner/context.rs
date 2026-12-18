@@ -82,6 +82,8 @@ pub(crate) struct MatchTracker<'r> {
     /// during this scan because they belong to some rule that we know that
     /// can't match.
     pub disabled_patterns: BitVec,
+    /// Number of bits currently set in `disabled_patterns`.
+    pub num_disabled_patterns: usize,
     /// Bitmap with one bit per pattern indicating whether that pattern matched
     /// during the current scan. Copied into WASM linear memory once pattern
     /// searching finishes so the search loop does not touch WASM memory.
@@ -111,6 +113,22 @@ impl MatchTracker<'_> {
     #[inline]
     pub(crate) fn deadline_reached(&self) -> bool {
         HEARTBEAT_COUNTER.load(Ordering::Relaxed) >= self.deadline
+    }
+
+    /// Marks `pattern_id` as disabled for the remainder of the current scan.
+    #[inline]
+    pub(crate) fn disable_pattern(&mut self, pattern_id: PatternId) {
+        let idx = usize::from(pattern_id);
+        if !self.disabled_patterns[idx] {
+            self.disabled_patterns.set(idx, true);
+            self.num_disabled_patterns += 1;
+        }
+    }
+
+    /// Returns true if every pattern in the compiled rules has been disabled.
+    #[inline]
+    pub(crate) fn all_patterns_disabled(&self) -> bool {
+        self.num_disabled_patterns == self.disabled_patterns.len()
     }
 
     /// Returns the list of matches for `pattern_id`, avoiding a hash map
@@ -523,8 +541,11 @@ impl ScanContext<'_, '_> {
         // Free all runtime objects left around by previous scans.
         self.runtime_objects.clear();
 
-        // Clear the set that tracks the patterns that has been disabled.
-        self.tracker.disabled_patterns.fill(false);
+        // Clear the set that tracks the patterns that have been disabled.
+        if self.tracker.num_disabled_patterns > 0 {
+            self.tracker.disabled_patterns.fill(false);
+            self.tracker.num_disabled_patterns = 0;
+        }
 
         self.tracker.unconfirmed_matches.clear();
         if let Some(bm) = &mut self.tracker.block_matches {
@@ -753,6 +774,12 @@ impl ScanContext<'_, '_> {
         base: usize,
         data: &[u8],
     ) -> Result<(), ScanError> {
+        if self.compiled_rules.atoms().is_empty()
+            || self.tracker.all_patterns_disabled()
+        {
+            return Ok(());
+        }
+
         let ac = self.compiled_rules.ac_automaton();
 
         #[cfg(feature = "logging")]
@@ -765,9 +792,11 @@ impl ScanContext<'_, '_> {
                 match teddy.find_overlapping(
                     data,
                     0,
-                    |m| -> ControlFlow<ScanError> {
+                    |m| -> ControlFlow<Option<ScanError>> {
                         if self.deadline_reached() {
-                            return ControlFlow::Break(ScanError::Timeout);
+                            return ControlFlow::Break(Some(
+                                ScanError::Timeout,
+                            ));
                         }
                         #[cfg(feature = "logging")]
                         {
@@ -783,11 +812,15 @@ impl ScanContext<'_, '_> {
                             data,
                         );
 
+                        if self.tracker.all_patterns_disabled() {
+                            return ControlFlow::Break(None);
+                        }
+
                         ControlFlow::Continue(())
                     },
                 ) {
-                    ControlFlow::Continue(_) => {}
-                    ControlFlow::Break(err) => {
+                    ControlFlow::Continue(_) | ControlFlow::Break(None) => {}
+                    ControlFlow::Break(Some(err)) => {
                         return Err(err);
                     }
                 }
@@ -808,6 +841,9 @@ impl ScanContext<'_, '_> {
                         base,
                         data,
                     );
+                    if self.tracker.all_patterns_disabled() {
+                        break;
+                    }
                 }
             }
         }
@@ -1210,9 +1246,7 @@ impl ScanContext<'_, '_> {
             let filesize = data.len() as i64;
             for (pattern_id, bounds) in self.compiled_rules.filesize_bounds() {
                 if !bounds.contains(filesize) {
-                    self.tracker
-                        .disabled_patterns
-                        .set(usize::from(*pattern_id), true);
+                    self.tracker.disable_pattern(*pattern_id);
                 }
             }
         }
@@ -1222,9 +1256,7 @@ impl ScanContext<'_, '_> {
                 self.compiled_rules.header_constraints()
             {
                 if !constraints.is_satisfied(data) {
-                    self.tracker
-                        .disabled_patterns
-                        .set(usize::from(*pattern_id), true);
+                    self.tracker.disable_pattern(*pattern_id);
                 }
             }
         }
@@ -2242,7 +2274,7 @@ fn track_match(
     }
 
     if disable_pattern {
-        tracker.disabled_patterns.set(usize::from(pattern_id), true);
+        tracker.disable_pattern(pattern_id);
     }
 }
 
@@ -2476,6 +2508,7 @@ impl<'r> ScanContext<'r, '_> {
                     false,
                     num_patterns as usize,
                 ),
+                num_disabled_patterns: 0,
                 matching_patterns: BitVec::repeat(
                     false,
                     num_patterns as usize,
