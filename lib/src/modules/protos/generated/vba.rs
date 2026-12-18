@@ -755,8 +755,10 @@ static file_descriptor_proto_data: &'static [u8] = b"\
     s\x12!\n\x0cmodule_count\x18\x04\x20\x01(\x05R\x0bmoduleCount*^\n\nModul\
     eType\x12\x18\n\x14MODULE_TYPE_STANDARD\x10\x01\x12\x15\n\x11MODULE_TYPE\
     _CLASS\x10\x02\x12\x17\n\x13MODULE_TYPE_UNKNOWN\x10\x03\x1a\x06\x92\x93\
-    \x19\x02\x10\x01B\x1e\xfa\x92\x19\x1a\n\x03vba\x12\x07vba.Vba\x1a\nvba-m\
-    oduleb\x06proto2\
+    \x19\x02\x10\x01B\x7f\xfa\x92\x19{\n\x03vba\x12\x07vba.Vba\x1a\nvba-modu\
+    le\"_Extracts\x20VBA\x20(Visual\x20Basic\x20for\x20Applications)\x20macr\
+    os\x20and\x20project\x20metadata\x20from\x20Office\x20documents.b\x06pro\
+    to2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

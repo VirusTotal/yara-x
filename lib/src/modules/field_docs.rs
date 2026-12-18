@@ -220,6 +220,14 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
  (item_type FILE_ENTRY)."),
     ("lnk.ShellItem", 9, "Network location (usually a UNC path). Populated for network location
  shell items (item_type NETWORK_LOCATION)."),
+    ("lnk.TrackerData", 1, "Version of the structure. It must be 0 according to [MS-SHLLINK]."),
+    ("lnk.TrackerData", 2, "NetBIOS name of the machine where the link target was last known to reside."),
+    ("lnk.TrackerData", 3, "GUID of the volume where the link target was last known to reside."),
+    ("lnk.TrackerData", 4, "GUID that identifies the link target within the volume indicated by
+ `droid_volume_id`."),
+    ("lnk.TrackerData", 5, "GUID of the volume where the link target was originally created."),
+    ("lnk.TrackerData", 6, "GUID that identified the link target, at the time it was created, within the
+ volume indicated by `droid_birth_volume_id`."),
     ("macho.BuildTool", 1, "Identifier representing the tool utilized."),
     ("macho.BuildTool", 2, "Version string corresponding to the tool."),
     ("macho.BuildVersion", 1, "Target platform designation."),
@@ -538,4 +546,10 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
     ("test_proto2.TestProto2", 502, "The metadata received by the module is copied into this field."),
     ("vba.Vba", 1, "True if VBA macros are present"),
     ("vba.Vba", 2, "VBA macro modules found"),
+    ("zip.Entry", 1, "Path of the entry as stored in the archive."),
+    ("zip.Entry", 2, "Compression method used for the entry."),
+    ("zip.Entry", 3, "Size of the entry once decompressed, in bytes."),
+    ("zip.Entry", 4, "Size of the entry as stored in the archive, in bytes."),
+    ("zip.Zip", 1, "True if the data is a ZIP archive."),
+    ("zip.Zip", 2, "One entry per file or directory found in the archive."),
 ];

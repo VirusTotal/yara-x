@@ -11,6 +11,8 @@ message ModuleOptions {
   required string name = 1;
   required string root_message = 2;
   optional string cargo_feature = 3;
+  // Short description of what the module does.
+  optional string description = 4;
 }
 
 message FieldOptions {

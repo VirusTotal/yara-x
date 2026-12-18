@@ -128,8 +128,10 @@ impl ::protobuf::reflect::ProtobufValue for Time {
 }
 
 static file_descriptor_proto_data: &'static [u8] = b"\
-    \n\ntime.proto\x12\x04time\x1a\nyara.proto\"\x06\n\x04TimeB\"\xfa\x92\
-    \x19\x1e\n\x04time\x12\ttime.Time\x1a\x0btime-moduleb\x06proto2\
+    \n\ntime.proto\x12\x04time\x1a\nyara.proto\"\x06\n\x04TimeBx\xfa\x92\x19\
+    t\n\x04time\x12\ttime.Time\x1a\x0btime-module\"TProvides\x20time\x20util\
+    ity\x20functions\x20such\x20as\x20retrieving\x20the\x20current\x20Unix\
+    \x20epoch\x20timestamp.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

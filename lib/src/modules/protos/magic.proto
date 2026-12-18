@@ -8,6 +8,7 @@ option (yara.module_options) = {
   name : "magic"
   root_message: "magic.Magic"
   cargo_feature: "magic-module"
+  description: "Identifies file types and MIME types using libmagic."
 };
 
 message Magic {

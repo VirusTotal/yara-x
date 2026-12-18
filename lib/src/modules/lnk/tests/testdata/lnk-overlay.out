@@ -3,7 +3,7 @@ creation_time: 1221251237
 access_time: 1221251237
 write_time: 1221251237
 file_size: 0
-file_attributes: 32
+file_attributes: 0x20  # FILE_ATTRIBUTE_ARCHIVE
 icon_index: 0
 show_command: NORMAL
 drive_type: FIXED

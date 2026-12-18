@@ -3,8 +3,9 @@ use std::cmp::min;
 use std::fs::File;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Error, bail};
@@ -26,7 +27,7 @@ use crate::commands::{
 };
 use crate::console::Draw;
 use crate::walk::Message;
-use crate::{help, walk};
+use crate::{EXIT_TIMEOUT, help, walk};
 
 #[derive(Clone, ValueEnum)]
 enum OutputFormats {
@@ -134,6 +135,7 @@ pub fn scan() -> Command {
                 .value_parser(value_parser!(u8).range(1..)),
             arg!(-a --"timeout" <SECONDS>)
                 .help("Abort scanning after the given number of seconds")
+                .long_help(help::TIMEOUT_LONG_HELP)
                 .value_parser(value_parser!(u64).range(1..))
     ]))
 }
@@ -331,77 +333,83 @@ pub fn exec_scan(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
     #[cfg(feature = "rules-profiling")]
     let slowest_rules: Mutex<Vec<ProfilingData>> = Mutex::new(Vec::new());
 
-    w.walk(
-        state,
-        // Initialization
-        |_, _| {
-            let mut scanner = Scanner::new(rules_ref);
+    let state = w
+        .walk(
+            state,
+            // Initialization
+            |_, _| {
+                let mut scanner = Scanner::new(rules_ref);
 
-            scanner.max_depth(max_depth);
+                scanner.max_depth(max_depth);
 
-            if let Some(ref vars) = external_vars {
-                for (ident, value) in vars {
-                    // It's ok to use `unwrap()`, this can not fail because
-                    // we already verified that external variables are correct.
-                    scanner.set_global(ident.as_str(), value).unwrap();
+                if let Some(ref vars) = external_vars {
+                    for (ident, value) in vars {
+                        // It's ok to use `unwrap()`, this can not fail because
+                        // we already verified that external variables are correct.
+                        scanner.set_global(ident.as_str(), value).unwrap();
+                    }
                 }
-            }
 
-            if no_mmap {
-                scanner.use_mmap(false);
-            }
-
-            if fast_scan {
-                scanner.fast_scan(true);
-            }
-
-            if let Some(max_matches_per_pattern) = max_matches_per_pattern {
-                scanner.max_matches_per_pattern(*max_matches_per_pattern);
-            }
-
-            scanner
-        },
-        // File handler. Called for every file found while walking the path.
-        |state, output, file_path, scanner| {
-            if !disable_console_logs {
-                let output = output.clone();
-                let path = file_path.display().to_string();
-                scanner.console_log(move |msg| {
-                    output
-                        .send(Message::Error(format!("{}: {}", path.paint(Yellow), msg.paint(Yellow))))
-                        .unwrap();
-                });
-            }
-
-            let elapsed_time = Instant::elapsed(&start_time);
-
-            if let Some(timeout) = timeout {
-                // Discount the already elapsed time from the timeout passed to
-                // the scanner.
-                if let Some(timeout) = timeout.checked_sub(elapsed_time) {
-                    scanner.set_timeout(timeout);
-                } else {
-                    return Err(Error::from(ScanError::Timeout));
+                if no_mmap {
+                    scanner.use_mmap(false);
                 }
-            }
 
-            let now = Instant::now();
+                if fast_scan {
+                    scanner.fast_scan(true);
+                }
 
-            state
-                .files_in_progress
-                .lock()
-                .unwrap()
-                .push((file_path.to_path_buf(), now));
+                if let Some(max_matches_per_pattern) = max_matches_per_pattern
+                {
+                    scanner.max_matches_per_pattern(*max_matches_per_pattern);
+                }
 
-            let scan_options = all_metadata.iter().fold(
-                ScanOptions::new(),
-                |acc, (module_name, meta)| {
-                    acc.set_module_metadata(module_name, meta)
-                },
-            );
+                scanner
+            },
+            // File handler. Called for every file found while walking the path.
+            |state, output, file_path, scanner| {
+                if !disable_console_logs {
+                    let output = output.clone();
+                    let path = file_path.display().to_string();
+                    scanner.console_log(move |msg| {
+                        output
+                            .send(Message::Error(format!(
+                                "{}: {}",
+                                path.paint(Yellow),
+                                msg.paint(Yellow)
+                            )))
+                            .unwrap();
+                    });
+                }
 
-            let result = scanner
-                .scan_file_with_options(
+                let elapsed_time = Instant::elapsed(&start_time);
+
+                if let Some(timeout) = timeout {
+                    // Discount the already elapsed time from the timeout passed to
+                    // the scanner.
+                    if let Some(timeout) = timeout.checked_sub(elapsed_time) {
+                        scanner.set_timeout(timeout);
+                    } else {
+                        state.timed_out.store(true, Ordering::Relaxed);
+                        return Err(Error::from(ScanError::Timeout));
+                    }
+                }
+
+                let now = Instant::now();
+
+                state
+                    .files_in_progress
+                    .lock()
+                    .unwrap()
+                    .push((file_path.to_path_buf(), now));
+
+                let scan_options = all_metadata.iter().fold(
+                    ScanOptions::new(),
+                    |acc, (module_name, meta)| {
+                        acc.set_module_metadata(module_name, meta)
+                    },
+                );
+
+                let result = scanner.scan_file_with_options(
                     file_path.as_path(),
                     scan_options,
                     |event| {
@@ -415,16 +423,22 @@ pub fn exec_scan(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
                         };
 
                         let mut wanted_rules = match args.get_flag("negate") {
-                            true => Box::new(scan_results.non_matching_rules())
-                                as Box<dyn ExactSizeIterator<Item=Rule>>,
+                            true => {
+                                Box::new(scan_results.non_matching_rules())
+                                    as Box<dyn Iterator<Item = Rule>>
+                            }
                             false => Box::new(scan_results.matching_rules()),
-                        }.filter(|rule| {
+                        }
+                        .filter(|rule| {
                             only_tag.is_none_or(|only_tag| {
-                                rule.tags().any(|tag| tag.identifier() == only_tag)
+                                rule.tags()
+                                    .any(|tag| tag.identifier() == only_tag)
                             })
                         });
 
-                        state.num_scanned_files.fetch_add(1, Ordering::Relaxed);
+                        state
+                            .num_scanned_files
+                            .fetch_add(1, Ordering::Relaxed);
 
                         // The number of matching files is incremented only if
                         // `on_file_scanned` returns `true`, which indicates that the
@@ -435,72 +449,81 @@ pub fn exec_scan(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
                             &mut wanted_rules,
                             output,
                         ) {
-                            state.num_matching_files.fetch_add(1, Ordering::Relaxed);
+                            state
+                                .num_matching_files
+                                .fetch_add(1, Ordering::Relaxed);
                         }
 
                         ControlFlow::<()>::Continue(())
                     },
-                )
-                .with_context(|| format!("scanning {:?}", file_path));
+                );
 
-            state
-                .files_in_progress
-                .lock()
-                .unwrap()
-                .retain(|(p, _)| !file_path.eq(p));
+                if matches!(result, Err(ScanError::Timeout)) {
+                    state.timed_out.store(true, Ordering::Relaxed);
+                }
 
-            result.map(|_| ())
-        },
-        // Finalization
-        #[allow(unused_variables)]
-        |scanner, _| {
-            #[cfg(feature = "rules-profiling")]
-            if profiling {
-                let mut mer = slowest_rules.lock().unwrap();
-                for profiling_data in scanner.slowest_rules(1000) {
-                    if let Some(r) = mer.iter_mut().find(|r| {
-                        r.rule == profiling_data.rule
-                            && r.namespace == profiling_data.namespace
-                    }) {
-                        r.condition_exec_time +=
-                            profiling_data.condition_exec_time;
-                        r.pattern_matching_time +=
-                            profiling_data.pattern_matching_time;
-                        r.total_time += profiling_data.condition_exec_time
-                            + profiling_data.pattern_matching_time;
-                    } else {
-                        mer.push(profiling_data.into());
+                let result = result
+                    .with_context(|| format!("scanning {:?}", file_path));
+
+                state
+                    .files_in_progress
+                    .lock()
+                    .unwrap()
+                    .retain(|(p, _)| !file_path.eq(p));
+
+                result.map(|_| ())
+            },
+            // Finalization
+            #[allow(unused_variables)]
+            |scanner, _| {
+                #[cfg(feature = "rules-profiling")]
+                if profiling {
+                    let mut mer = slowest_rules.lock().unwrap();
+                    for profiling_data in scanner.slowest_rules(1000) {
+                        if let Some(r) = mer.iter_mut().find(|r| {
+                            r.rule == profiling_data.rule
+                                && r.namespace == profiling_data.namespace
+                        }) {
+                            r.condition_exec_time +=
+                                profiling_data.condition_exec_time;
+                            r.pattern_matching_time +=
+                                profiling_data.pattern_matching_time;
+                            r.total_time += profiling_data.condition_exec_time
+                                + profiling_data.pattern_matching_time;
+                        } else {
+                            mer.push(profiling_data.into());
+                        }
                     }
                 }
-            }
-        },
-        // Walk done.
-        |output| output_handler.on_done(output),
-        // Error handler
-        |err, output| {
-            let error = err.to_string();
-            let root_cause = err.root_cause().to_string();
-            let msg = if error != root_cause {
-                format!(
-                    "{}{error}: {root_cause}",
-                    "error: ".paint(Red).bold(),
-                )
-            } else {
-                format!("{}{error}", "error: ".paint(Red).bold())
-            };
+            },
+            // Error handler
+            |err, output| {
+                let error = err.to_string();
+                let root_cause = err.root_cause().to_string();
+                let msg = if error != root_cause {
+                    format!(
+                        "{}{error}: {root_cause}",
+                        "error: ".paint(Red).bold(),
+                    )
+                } else {
+                    format!("{}{error}", "error: ".paint(Red).bold())
+                };
 
-            let _ = output.send(Message::Error(msg));
+                let _ = output.send(Message::Error(msg));
 
-            // In case of timeout walk is aborted.
-            if let Ok(scan_err) = err.downcast::<ScanError>()
-                && matches!(scan_err, ScanError::Timeout) {
-                return Err(scan_err.into());
-            }
+                // In case of timeout walk is aborted.
+                if let Ok(scan_err) = err.downcast::<ScanError>()
+                    && matches!(scan_err, ScanError::Timeout)
+                {
+                    return Err(scan_err.into());
+                }
 
-            Ok(())
-        },
-    )
+                Ok(())
+            },
+        )
         .unwrap();
+
+    output_handler.on_done();
 
     #[cfg(feature = "rules-profiling")]
     if profiling {
@@ -537,6 +560,10 @@ pub fn exec_scan(args: &ArgMatches, config: &Config) -> anyhow::Result<()> {
         }
     }
 
+    if state.timed_out.into_inner() {
+        process::exit(EXIT_TIMEOUT);
+    }
+
     Ok(())
 }
 
@@ -546,6 +573,7 @@ struct ScanState {
     num_scanned_files: AtomicUsize,
     num_matching_files: AtomicUsize,
     files_in_progress: Mutex<Vec<(PathBuf, Instant)>>,
+    timed_out: AtomicBool,
 }
 
 impl ScanState {
@@ -555,6 +583,7 @@ impl ScanState {
             num_scanned_files: AtomicUsize::new(0),
             num_matching_files: AtomicUsize::new(0),
             files_in_progress: Mutex::new(Vec::new()),
+            timed_out: AtomicBool::new(false),
         }
     }
 }
@@ -787,7 +816,7 @@ mod output_handler {
             output: &Sender<Message>,
         ) -> bool;
         /// Called when the last file has been scanned.
-        fn on_done(&self, _output: &Sender<Message>);
+        fn on_done(&self) {}
     }
 
     pub(super) struct TextOutputHandler {
@@ -972,10 +1001,6 @@ mod output_handler {
 
             true
         }
-
-        fn on_done(&self, _output: &Sender<Message>) {
-            // Nothing to do here.
-        }
     }
 
     pub(super) struct NdjsonOutputHandler {
@@ -1037,10 +1062,6 @@ mod output_handler {
             output.send(Message::Info(line)).unwrap();
 
             true
-        }
-
-        fn on_done(&self, _output: &Sender<Message>) {
-            // Nothing to do here.
         }
     }
 
@@ -1230,7 +1251,7 @@ mod output_handler {
             true
         }
 
-        fn on_done(&self, output: &Sender<Message>) {
+        fn on_done(&self) {
             let matches = {
                 let mut lock = self.output_buffer.lock().unwrap();
                 std::mem::take(&mut *lock)
@@ -1274,7 +1295,7 @@ mod output_handler {
             }
             .expect("Derived Serialize impl should never fail");
 
-            output.send(Message::Info(rendered_json)).unwrap();
+            println!("{rendered_json}");
         }
     }
 }

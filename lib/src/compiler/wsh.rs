@@ -1,9 +1,14 @@
 use std::str::from_utf8;
+use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 
 use yara_x_parser::Span;
 use yara_x_parser::cst::{CSTStream, Event, SyntaxKind};
+
+/// Regex used for finding warning suppression comments.
+static SUPPRESS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"suppress: ([\w\s,]+)").unwrap());
 
 /// This type hooks into a stream of [`cst::Event`] and invokes a callback for
 /// each comment that suppresses a warning.
@@ -44,8 +49,6 @@ where
     cst_stream: CSTStream<'src, I>,
     /// Hook function.
     f: Option<F>,
-    /// Regex used for finding warning suppression comments.
-    suppress_re: Regex,
     /// The starting and ending offsets of the line of code being processed.
     /// This is set to `None` after every line break.
     code_span: Option<Span>,
@@ -73,13 +76,8 @@ where
 
     /// Processes `comment`, invoking `hook` for each warning suppressed by it,
     /// where `code_span` is the span of code that the comment refers to.
-    fn process_comment(
-        suppress_re: &Regex,
-        hook: &mut F,
-        comment: &'src [u8],
-        code_span: &Span,
-    ) {
-        if let Some(captures) = suppress_re.captures(comment)
+    fn process_comment(hook: &mut F, comment: &'src [u8], code_span: &Span) {
+        if let Some(captures) = SUPPRESS_RE.captures(comment)
             && let Some(m) = captures.get(1)
             && let Ok(s) = from_utf8(m.as_bytes())
         {
@@ -94,12 +92,7 @@ where
     fn process_pending_comments(&mut self, code_span: &Span) {
         if let Some(hook) = &mut self.f {
             for comment in self.pending_comments.drain(..) {
-                Self::process_comment(
-                    &self.suppress_re,
-                    hook,
-                    comment,
-                    code_span,
-                );
+                Self::process_comment(hook, comment, code_span);
             }
         } else {
             self.pending_comments.clear();
@@ -118,7 +111,6 @@ where
             f: None,
             code_span: None,
             cst_stream: cst_events.into(),
-            suppress_re: Regex::new(r"suppress: ([\w\s,]+)").unwrap(),
             pending_comments: vec![],
         }
     }
@@ -155,12 +147,7 @@ where
                 // span is known.
                 if let Some(code_span) = &self.code_span {
                     if let Some(hook) = &mut self.f {
-                        Self::process_comment(
-                            &self.suppress_re,
-                            hook,
-                            comment,
-                            code_span,
-                        );
+                        Self::process_comment(hook, comment, code_span);
                     }
                 } else {
                     self.pending_comments.push(comment);

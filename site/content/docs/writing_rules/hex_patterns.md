@@ -110,7 +110,7 @@ FE 39 45 [23-45] 89 00
 FE 39 45 [1000-2000] 89 00
 ```
 
-But this is invalid, because the lower bound is greater than the lower bound:
+But this is invalid, because the lower bound is greater than the upper bound:
 
 ```
 FE 39 45 [10-7] 89 00

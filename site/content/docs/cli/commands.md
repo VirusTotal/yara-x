@@ -35,6 +35,7 @@ Commands:
   scan        Scan a file or directory
   compile     Compile rules to binary form
   dump        Show the data produced by YARA modules for a file
+  modules     Inspect available YARA modules
   deps        Show rule dependencies
   fmt         Format YARA source files
   fix         Utilities for fixing source code
@@ -54,9 +55,11 @@ Click on the commands below to learn more about them:
 * [`scan`](#scan)
 * [`compile`](#compile)
 * [`dump`](#dump)
+* [`modules`](#modules)
 * [`deps`](#deps)
 * [`fmt`](#fmt)
 * [`fix`](#fix)
+* [`completion`](#completion)
 
 ------
 
@@ -411,7 +414,9 @@ CPU cores.
 
 ### --timeout \<SECONDS\>
 
-Abort scanning after the given number of seconds.
+Abort scanning after the given number of seconds. The timeout applies to the
+entire scan operation (not per file). When the timeout is exceeded, scanning is
+aborted and `yr` exits with code `124`.
 
 
 ------
@@ -507,8 +512,8 @@ value is `yaml`.
 ### --module, -m <module>
 
 Specify the modules that you are interested in. Possible values
-are: `lnk`, `macho`, `elf`, `pe` and `dotnet`. By default all modules are tried,
-but only the modules that produced some information will appear in the output.
+are: `lnk`, `macho`, `elf`, `pe`, `dotnet`, `olecf`, `vba`, `crx`, `dex` and
+`zip`. By default all modules are tried, but only the modules that produced some information will appear in the output.
 
 This option can be used multiple times for specifying more than one module.
 For example:
@@ -525,6 +530,53 @@ By default, both YAML and JSON outputs contains colors that improves their
 legibility, this option turns off colors. When the output of this command is
 redirected from stdout to a file, colors are turned off automatically, even
 if `--no-colors` is missing.
+
+------
+
+## modules
+
+Shows information about the modules that are available in your version of `yr`.
+
+```
+yr modules [COMMAND]
+```
+
+This command has two sub-commands:
+
+* [`list`](#list)  List the available modules
+* [`documentation`](#documentation)  Print the documentation for a module
+
+### list
+
+Prints the name of every module included in `yr`, with a short description of
+what it does.
+
+```
+> yr modules list
+console  Exports functions for logging messages during rule condition evaluation.
+crx      Parses Chrome Extension (CRX) packages and exposes their metadata.
+cuckoo   Provides functions for matching against Cuckoo Sandbox behavior reports.
+...
+```
+
+### documentation
+
+Prints the reference documentation for a module in Markdown format, including
+its fields, types, flags, constants, enums and functions. This command can be
+abbreviated as `yr modules doc`.
+
+```
+yr modules documentation <MODULE>
+```
+
+The documentation is written to the standard output, so you can redirect it to
+a file:
+
+```
+yr modules documentation pe > pe.md
+```
+
+------
 
 ## fmt
 
@@ -606,7 +658,7 @@ options as the compile command; however, instead of outputting a compiled rules 
 it directly modifies the source files to fix the warnings.
 
 ```
-yr fix encoding [OPTIONS] <RULES_PATH>
+yr fix warnings [OPTIONS] <RULES_PATH>
 ```
 
 ------

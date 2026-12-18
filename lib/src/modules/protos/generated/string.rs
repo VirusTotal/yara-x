@@ -128,8 +128,10 @@ impl ::protobuf::reflect::ProtobufValue for String {
 }
 
 static file_descriptor_proto_data: &'static [u8] = b"\
-    \n\x0cstring.proto\x12\x06string\x1a\nyara.proto\"\x08\n\x06StringB*\xfa\
-    \x92\x19&\n\x06string\x12\rstring.String\x1a\rstring-moduleb\x06proto2\
+    \n\x0cstring.proto\x12\x06string\x1a\nyara.proto\"\x08\n\x06StringB{\xfa\
+    \x92\x19w\n\x06string\x12\rstring.String\x1a\rstring-module\"OProvides\
+    \x20string\x20utility\x20functions\x20such\x20as\x20length\x20checks\x20\
+    and\x20integer\x20conversion.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

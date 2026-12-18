@@ -65,19 +65,39 @@ package yara_x
 //   return yrx_rule_iter_patterns(rule, callback, (void*) patterns_handle);
 // }
 //
-// enum YRX_RESULT static inline _yrx_pattern_iter_matches(
-//		const struct YRX_PATTERN *pattern,
-//		YRX_MATCH_CALLBACK callback,
-//		uintptr_t matches_handle)
-// {
-//   return yrx_pattern_iter_matches(pattern, callback, (void*) matches_handle);
+// extern void matchBatch(YRX_MATCH*, size_t, uintptr_t);
+//
+// typedef struct {
+//   uintptr_t handle;
+//   size_t count;
+//   YRX_MATCH items[128];
+// } match_batch;
+//
+// static inline void collect_match(const YRX_MATCH *match, void *context) {
+//   match_batch *batch = context;
+//   batch->items[batch->count++] = *match;
+//   if (batch->count == sizeof(batch->items) / sizeof(batch->items[0])) {
+//     matchBatch(batch->items, batch->count, batch->handle);
+//     batch->count = 0;
+//   }
+// }
+//
+// static inline enum YRX_RESULT _yrx_pattern_iter_matches(
+//     const YRX_PATTERN *pattern, uintptr_t handle) {
+//   match_batch batch;
+//   batch.handle = handle;
+//   batch.count = 0;
+//   enum YRX_RESULT result = yrx_pattern_iter_matches(pattern, collect_match, &batch);
+//   if (result == YRX_SUCCESS && batch.count != 0) {
+//     matchBatch(batch.items, batch.count, handle);
+//   }
+//   return result;
 // }
 //
 // extern void ruleCallback(YRX_RULE*, uintptr_t);
 // extern void importCallback(char*, uintptr_t);
 // extern void metadataCallback(YRX_METADATA*, uintptr_t);
 // extern void patternCallback(YRX_PATTERN*, uintptr_t);
-// extern void matchCallback(YRX_MATCH*, uintptr_t);
 // extern void tagCallback(char*, uintptr_t);
 //
 import "C"
@@ -88,6 +108,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/cgo"
+	"slices"
 	"unsafe"
 )
 
@@ -464,20 +485,14 @@ func patternCallback(pattern *C.YRX_PATTERN, handle C.uintptr_t) {
 		panic("yrx_pattern_identifier failed")
 	}
 
-	matches := make([]Match, 0)
-	matchesHandle := cgo.NewHandle(&matches)
-	defer matchesHandle.Delete()
-
-	if C._yrx_pattern_iter_matches(pattern,
-		C.YRX_MATCH_CALLBACK(C.matchCallback),
-		C.uintptr_t(matchesHandle)) != C.YRX_SUCCESS {
-		panic("yrx_pattern_iter_matches failed")
-	}
-
 	*patterns = append(*patterns, Pattern{
 		identifier: C.GoStringN((*C.char)(unsafe.Pointer(str)), C.int(len)),
-		matches:    matches,
+		matches:    []Match{},
 	})
+	// Iteration is synchronous, so batches belong to the last pattern.
+	if C._yrx_pattern_iter_matches(pattern, handle) != C.YRX_SUCCESS {
+		panic("yrx_pattern_iter_matches failed")
+	}
 }
 
 // This is the callback called by yrx_rule_iter_metadata
@@ -515,18 +530,19 @@ func metadataCallback(metadata *C.YRX_METADATA, handle C.uintptr_t) {
 	})
 }
 
-// This is the callback called by yrx_pattern_iter_matches
+// matchBatch copies a batch from the C iterator before its buffer is reused.
 //
-//export matchCallback
-func matchCallback(match *C.YRX_MATCH, handle C.uintptr_t) {
-	h := cgo.Handle(handle)
-	matches, ok := h.Value().(*[]Match)
-	if !ok {
-		panic("matchCallback didn't receive a *[]Match")
+//export matchBatch
+func matchBatch(first *C.YRX_MATCH, count C.size_t, handle C.uintptr_t) {
+	patterns := *cgo.Handle(handle).Value().(*[]Pattern)
+	p := &patterns[len(patterns)-1]
+	matches := slices.Grow(p.matches, int(count))
+	for _, m := range unsafe.Slice(first, int(count)) {
+		matches = append(matches, Match{
+			offset: uint64(m.offset),
+			length: uint64(m.length),
+			xorKey: int16(m.xor_key),
+		})
 	}
-	*matches = append(*matches, Match{
-		offset: uint64(match.offset),
-		length: uint64(match.length),
-		xorKey: int16(match.xor_key),
-	})
+	p.matches = matches
 }

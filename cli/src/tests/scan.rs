@@ -850,12 +850,97 @@ fn timeout_with_pending_files() {
         .arg(scan_dir.path())
         .timeout(std::time::Duration::from_secs(60))
         .assert()
-        .success()
+        .code(124)
         .stderr(
             predicate::str::contains("timeout").and(
                 predicate::str::contains("sending on a disconnected channel")
                     .not(),
             ),
+        );
+}
+
+#[test]
+fn timeout_single_file() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let target_file = temp_dir.child("target.file");
+
+    rules_file
+        .write_str(
+            r#"rule slow {
+                condition:
+                    for all i in (0..9223372036854775806) : (i >= 0)
+            }"#,
+        )
+        .unwrap();
+
+    target_file.write_str("foo").unwrap();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--timeout=1")
+        .arg(rules_file.path())
+        .arg(target_file.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .code(124)
+        .stderr(predicate::str::contains("timeout"));
+}
+
+// When one worker thread hits the timeout while other workers are still
+// scanning files that match rules or emit console logs, the output channel
+// must stay open until all workers finish so they don't panic on send().
+#[test]
+fn timeout_with_concurrent_matches() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let slow_file = temp_dir.child("slow.file");
+    let match_file = temp_dir.child("match.file");
+    let scan_list = temp_dir.child("list.txt");
+
+    rules_file
+        .write_str(
+            r#"
+            import "console"
+            rule slow {
+                strings:
+                    $s = "slow"
+                condition:
+                    $s and for all i in (0..9223372036854775806) : (i >= 0)
+            }
+            rule fast_match {
+                strings:
+                    $m = "match"
+                condition:
+                    $m and console.log("hit")
+            }
+            "#,
+        )
+        .unwrap();
+
+    slow_file.write_str("slow").unwrap();
+    match_file.write_str("match").unwrap();
+
+    let mut list = format!("{}\n", slow_file.path().display());
+    for _ in 0..10000 {
+        list.push_str(&format!("{}\n", match_file.path().display()));
+    }
+    scan_list.write_str(&list).unwrap();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--scan-list")
+        .arg("--timeout=1")
+        .arg("--threads=4")
+        .arg(rules_file.path())
+        .arg(scan_list.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .code(124)
+        .stdout(predicate::str::contains("fast_match"))
+        .stderr(
+            predicate::str::contains("timeout")
+                .and(predicate::str::contains("panicked").not()),
         );
 }
 

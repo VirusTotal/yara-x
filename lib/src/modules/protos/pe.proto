@@ -8,6 +8,7 @@ option (yara.module_options) = {
   name : "pe"
   root_message: "pe.PE"
   cargo_feature: "pe-module"
+  description: "Parses Windows Portable Executable (PE) files and exposes headers, sections, imports, exports, resources, and signatures."
 };
 
 message PE {

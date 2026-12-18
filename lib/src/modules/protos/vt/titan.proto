@@ -17,6 +17,7 @@ option (yara.module_options) = {
   name: "vt"
   root_message: "vt.titan.LiveHuntData"
   cargo_feature: "vt-module"
+  description: "Provides VirusTotal-specific context and metadata for files, URLs, IP addresses, and domains."
 };
 
 message LiveHuntData {

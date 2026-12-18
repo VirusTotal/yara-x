@@ -22,7 +22,7 @@ Python is a popular language among YARA users. They use Python for all
 kinds of automation tasks, and the YARA-X ecosystem wouldn't be complete
 without the possibility of using it from Python programs.
 
-YARA-X offers support for Python 3.9 or later, in Linux, MacOS and Windows.
+YARA-X offers support for Python 3.11 or later, in Linux, MacOS and Windows.
 
 ## Installation
 
@@ -544,6 +544,11 @@ Scans data with the compiled rules. This is the simplest way of using the
 compiled rules for scanning data. For more advanced use-cases you can use
 a [Scanner](#scanner).
 
+The data can be `bytes` or any other object that implements the buffer
+protocol, like `bytearray`, `memoryview` or `mmap`. Read-only buffers are
+scanned without copying them, so they must not be modified while the scan
+is in progress.
+
 Returns: [yara_x.ScanResults](#scanresults)
 
 Raises: [yara_x.ScanError](#scanerror), [yara_x.TimeoutError](#timeouterror)
@@ -607,6 +612,11 @@ scanner = yara_x.Scanner(rules)
 #### .scan(bytes)
 
 Scans in-memory data.
+
+The data can be `bytes` or any other object that implements the buffer
+protocol, like `bytearray`, `memoryview` or `mmap`. Read-only buffers are
+scanned without copying them, so they must not be modified while the scan
+is in progress.
 
 Returns: [yara_x.ScanResults](#scanresults)
 

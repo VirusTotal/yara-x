@@ -7,6 +7,7 @@ mod dump;
 mod extract;
 mod fix;
 mod fmt;
+mod modules;
 mod scan;
 
 pub use check::*;
@@ -19,6 +20,7 @@ pub use dump::*;
 pub use extract::*;
 pub use fix::*;
 pub use fmt::*;
+pub use modules::*;
 pub use scan::*;
 
 use std::borrow::Cow;
@@ -76,6 +78,7 @@ pub fn cli() -> Command {
             commands::debug(),
             commands::dump(),
             commands::extract(),
+            commands::modules(),
             commands::fmt(),
             commands::fix(),
             commands::completion(),

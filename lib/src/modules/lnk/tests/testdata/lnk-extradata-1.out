@@ -3,7 +3,7 @@ creation_time: 1160690204
 access_time: 1160690204
 write_time: 1160690204
 file_size: 0
-file_attributes: 32
+file_attributes: 0x20  # FILE_ATTRIBUTE_ARCHIVE
 icon_location: "%SystemRoot%\\system32\\WindowsPowerShell\\v1.0\\powershell.exe"
 icon_index: 0
 show_command: NORMAL

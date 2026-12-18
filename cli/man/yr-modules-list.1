@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH YR-MODULES-LIST 1 "" YARA-X "User Commands"
+.SH NAME
+yr\-modules\-list \- List available YARA modules
+.SH SYNOPSIS
+\fByr modules list\fR [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+List available YARA modules
+.PP
+Prints every YARA module compiled into this binary along with a short
+description of what it does.
+.PP
+Examples:
+.PP
+.nf
+yr modules list
+.fi
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH "SEE ALSO"
+\fByr\-modules\fR(1), \fByr\fR(1)
