@@ -3093,7 +3093,7 @@ impl From<RuleId> for i32 {
 
 /// ID associated to each regexp used in a rule condition.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-pub(crate) struct RegExpId(i32);
+pub struct RegExpId(i32);
 
 impl From<i32> for RegExpId {
     #[inline]

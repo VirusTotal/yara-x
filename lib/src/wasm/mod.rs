@@ -444,6 +444,91 @@ impl WasmArg<Option<Rc<Struct>>> for ValRaw {
     }
 }
 
+impl WasmArg<Rc<crate::modules::wrappers::ArrayRef>> for ValRaw {
+    #[inline]
+    fn raw_into(
+        self,
+        ctx: &mut ScanContext,
+    ) -> Rc<crate::modules::wrappers::ArrayRef> {
+        Rc::new(crate::modules::wrappers::ArrayRef(<ValRaw as WasmArg<
+            Rc<Array>,
+        >>::raw_into(
+            self, ctx
+        )))
+    }
+}
+
+impl WasmArg<Option<Rc<crate::modules::wrappers::ArrayRef>>> for ValRaw {
+    #[inline]
+    fn raw_into(
+        self,
+        ctx: &mut ScanContext,
+    ) -> Option<Rc<crate::modules::wrappers::ArrayRef>> {
+        let handle = RuntimeObjectHandle::from(self.get_i64());
+        if handle == RuntimeObjectHandle::NULL {
+            return None;
+        }
+        Some(Rc::new(crate::modules::wrappers::ArrayRef(
+            ctx.runtime_objects.get(&handle).unwrap().as_array(),
+        )))
+    }
+}
+
+impl WasmArg<Rc<crate::modules::wrappers::MapRef>> for ValRaw {
+    #[inline]
+    fn raw_into(
+        self,
+        ctx: &mut ScanContext,
+    ) -> Rc<crate::modules::wrappers::MapRef> {
+        Rc::new(crate::modules::wrappers::MapRef(<ValRaw as WasmArg<
+            Rc<Map>,
+        >>::raw_into(
+            self, ctx
+        )))
+    }
+}
+
+impl WasmArg<Option<Rc<crate::modules::wrappers::MapRef>>> for ValRaw {
+    #[inline]
+    fn raw_into(
+        self,
+        ctx: &mut ScanContext,
+    ) -> Option<Rc<crate::modules::wrappers::MapRef>> {
+        let handle = RuntimeObjectHandle::from(self.get_i64());
+        if handle == RuntimeObjectHandle::NULL {
+            return None;
+        }
+        Some(Rc::new(crate::modules::wrappers::MapRef(
+            ctx.runtime_objects.get(&handle).unwrap().as_map(),
+        )))
+    }
+}
+
+impl WasmArg<Rc<crate::modules::wrappers::StructRef>> for ValRaw {
+    #[inline]
+    fn raw_into(
+        self,
+        ctx: &mut ScanContext,
+    ) -> Rc<crate::modules::wrappers::StructRef> {
+        Rc::new(crate::modules::wrappers::StructRef(<ValRaw as WasmArg<
+            Rc<Struct>,
+        >>::raw_into(
+            self, ctx
+        )))
+    }
+}
+
+impl WasmArg<Option<Rc<crate::modules::wrappers::StructRef>>> for ValRaw {
+    #[inline]
+    fn raw_into(
+        self,
+        ctx: &mut ScanContext,
+    ) -> Option<Rc<crate::modules::wrappers::StructRef>> {
+        <ValRaw as WasmArg<Option<Rc<Struct>>>>::raw_into(self, ctx)
+            .map(|s| Rc::new(crate::modules::wrappers::StructRef(s)))
+    }
+}
+
 /// A trait for converting a function result into an array of [`ValRaw`] values
 /// suitable to be passed to WASM code.
 ///
@@ -646,6 +731,27 @@ fn type_id_to_wasmtime(
     } else if type_id == TypeId::of::<Rc<Array>>() {
         return &[ValType::I64];
     } else if type_id == TypeId::of::<Rc<Map>>() {
+        return &[ValType::I64];
+    } else if type_id
+        == TypeId::of::<Option<Rc<crate::modules::wrappers::StructRef>>>()
+    {
+        return &[ValType::I64];
+    } else if type_id
+        == TypeId::of::<Rc<crate::modules::wrappers::StructRef>>()
+    {
+        return &[ValType::I64];
+    } else if type_id
+        == TypeId::of::<Option<Rc<crate::modules::wrappers::ArrayRef>>>()
+    {
+        return &[ValType::I64];
+    } else if type_id == TypeId::of::<Rc<crate::modules::wrappers::ArrayRef>>()
+    {
+        return &[ValType::I64];
+    } else if type_id
+        == TypeId::of::<Option<Rc<crate::modules::wrappers::MapRef>>>()
+    {
+        return &[ValType::I64];
+    } else if type_id == TypeId::of::<Rc<crate::modules::wrappers::MapRef>>() {
         return &[ValType::I64];
     }
     panic!("type `{type_name}` can't be an argument")
