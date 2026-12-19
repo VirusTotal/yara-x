@@ -52,10 +52,9 @@ Read [this](https://virustotal.github.io/yara-x/docs/writing_rules/differences-w
 
 #### Is YARA still maintained?
 
-Yes, it is. YARA is still being maintained, and future releases will include
-bug fixes and minor features. However, don’t expect new large features or
-modules. All efforts to enhance YARA, including the addition of new modules,
-will now focus on YARA-X.
+Yes, it is, though YARA is now considered feature-complete. Future releases will
+focus on maintenance and bug fixes, so don’t expect new features or modules. All
+efforts to add new functionality and enhancements are now focused on YARA-X.
 
 #### What's the current state of YARA-X?
 
