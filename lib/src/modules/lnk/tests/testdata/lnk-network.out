@@ -3,7 +3,7 @@ creation_time: 1654422572
 access_time: 1654422577
 write_time: 1575709787
 file_size: 27648
-file_attributes: 32
+file_attributes: 0x20  # FILE_ATTRIBUTE_ARCHIVE
 icon_index: 0
 show_command: NORMAL
 common_path_suffix: "calc.exe"

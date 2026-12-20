@@ -4,7 +4,7 @@ cpusubtype: 0x6
 filetype: 2
 ncmds: 6
 sizeofcmds: 536
-flags: 0x2001
+flags: 0x2001  # MH_NOUNDEFS | MH_SUBSECTIONS_VIA_SYMBOLS
 number_of_segments: 4
 entry_point: 3476
 symtab:

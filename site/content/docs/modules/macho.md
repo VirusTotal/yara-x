@@ -437,9 +437,9 @@ rule symhash_example {
 | entitlements        | string array                  |
 | symtab              | [Symtab](#symtab)             |
 | dysymtab            | [Dysymtab](#dysymtab)         |
-| dyld_info           | [DyldInfo](#dyldInfo)         |
+| dyld_info           | [DyldInfo](#dyldinfo)         |
 | code_signature_data | [LinkedItData](#linkeditdata) |
-| certificates        | [Certificates](#certificates) |
+| certificates        | [Certificate](#certificate) array |
 | uuid                | string                        |
 | build_version       | [BuildVersion](#buildversion) |
 | min_version         | [MinVersion](#minversion)     |

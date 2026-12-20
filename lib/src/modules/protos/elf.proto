@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name : "elf"
   root_message: "elf.ELF"
   cargo_feature: "elf-module"
+  description: "Parses ELF binaries and exposes their headers, sections, segments, symbols, and dynamic entries."
 };
 
 message ELF {

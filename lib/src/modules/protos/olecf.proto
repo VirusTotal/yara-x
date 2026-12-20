@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name : "olecf"
   root_message: "olecf.Olecf"
   cargo_feature: "olecf-module"
+  description: "Parses OLE Compound File (CFBF) containers and exposes their streams."
 };
 
 message Olecf {

@@ -28,8 +28,10 @@ use std::{io, mem};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use protobuf::MessageDyn;
+use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::{
-    PyException, PyIOError, PyOverflowError, PyTypeError, PyValueError,
+    PyBufferError, PyException, PyIOError, PyOverflowError, PyTypeError,
+    PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -395,40 +397,44 @@ impl Module {
     fn invoke<'py>(
         &'py self,
         py: Python<'py>,
-        data: &[u8],
+        data: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let data = Data::new(py, data)?;
+        let bytes = data.as_bytes();
         let module_output: Option<Box<dyn protobuf::MessageDyn>> =
             match self._module {
                 #[cfg(feature = "macho-module")]
                 SupportedModules::Macho => {
-                    yrx::mods::invoke_dyn::<yrx::mods::Macho>(data)
+                    yrx::mods::invoke_dyn::<yrx::mods::Macho>(bytes)
                 }
                 #[cfg(feature = "lnk-module")]
                 SupportedModules::Lnk => {
-                    yrx::mods::invoke_dyn::<yrx::mods::Lnk>(data)
+                    yrx::mods::invoke_dyn::<yrx::mods::Lnk>(bytes)
                 }
                 #[cfg(feature = "elf-module")]
                 SupportedModules::Elf => {
-                    yrx::mods::invoke_dyn::<yrx::mods::ELF>(data)
+                    yrx::mods::invoke_dyn::<yrx::mods::ELF>(bytes)
                 }
                 #[cfg(feature = "pe-module")]
                 SupportedModules::Pe => {
-                    yrx::mods::invoke_dyn::<yrx::mods::PE>(data)
+                    yrx::mods::invoke_dyn::<yrx::mods::PE>(bytes)
                 }
                 #[cfg(feature = "dotnet-module")]
                 SupportedModules::Dotnet => {
-                    yrx::mods::invoke_dyn::<yrx::mods::Dotnet>(data)
+                    yrx::mods::invoke_dyn::<yrx::mods::Dotnet>(bytes)
                 }
                 #[cfg(feature = "crx-module")]
                 SupportedModules::Crx => {
-                    yrx::mods::invoke_dyn::<yrx::mods::Crx>(data)
+                    yrx::mods::invoke_dyn::<yrx::mods::Crx>(bytes)
                 }
                 #[cfg(feature = "dex-module")]
                 SupportedModules::Dex => {
-                    yrx::mods::invoke_dyn::<yrx::mods::Dex>(data)
+                    yrx::mods::invoke_dyn::<yrx::mods::Dex>(bytes)
                 }
-                _ => return Ok(py.None().into_bound(py)),
+                _ => None,
             };
+
+        data.release(py);
 
         let module_output = match module_output {
             Some(output) => output,
@@ -1025,6 +1031,46 @@ struct Scanner {
     inner: yrx::Scanner<'static>,
 }
 
+impl Scanner {
+    /// Runs a scan with the GIL released, so that other Python threads can keep
+    /// running while the scan is in progress.
+    ///
+    /// `yrx::Scanner` and `yrx::ScanResults` are not `Send`, but `Python::detach`
+    /// runs the closure synchronously in the current thread, so they never leave
+    /// it. Callbacks invoked during the scan (like the one set with `console_log`)
+    /// acquire the GIL again by themselves.
+    fn scan_detached<'a, F>(
+        &'a mut self,
+        py: Python<'_>,
+        f: F,
+    ) -> PyResult<Py<ScanResults>>
+    where
+        F: FnOnce(
+                &'a mut yrx::Scanner<'static>,
+            ) -> Result<
+                yrx::ScanResults<'a, 'static>,
+                yrx::errors::ScanError,
+            > + Send,
+    {
+        struct AssertSend<T>(T);
+        // SAFETY: see the comment above, the value never leaves this thread.
+        unsafe impl<T> Send for AssertSend<T> {}
+
+        let scanner = AssertSend(&mut self.inner);
+        let results = py
+            .detach(move || {
+                // Use the whole wrapper inside the closure, so that the closure
+                // captures `AssertSend` and not just the non-`Send` field.
+                let scanner = scanner;
+                AssertSend(f(scanner.0))
+            })
+            .0
+            .map_err(map_scan_err)?;
+
+        scan_results_to_py(py, results)
+    }
+}
+
 #[pymethods]
 impl Scanner {
     /// Creates a new [`Scanner`] with a given set of [`Rules`].
@@ -1180,41 +1226,51 @@ impl Scanner {
     }
 
     /// Scans in-memory data.
-    fn scan(&mut self, data: &[u8]) -> PyResult<Py<ScanResults>> {
-        let results = self.inner.scan(data).map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+    fn scan(
+        &mut self,
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<ScanResults>> {
+        let data = Data::new(py, data)?;
+        let result = self.scan_detached(py, |s| s.scan(data.as_bytes()));
+        data.release(py);
+        result
     }
 
     /// Like [`Scanner::scan`], but allows to specify additional scan options.
     fn scan_with_options(
         &mut self,
-        data: &[u8],
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
-        let results = self
-            .inner
-            .scan_with_options(data, yrx::ScanOptions::from(options))
-            .map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+        let data = Data::new(py, data)?;
+        let options = yrx::ScanOptions::from(options);
+        let result = self.scan_detached(py, |s| {
+            s.scan_with_options(data.as_bytes(), options)
+        });
+        data.release(py);
+        result
     }
 
     /// Scans a file.
-    fn scan_file(&mut self, path: PathBuf) -> PyResult<Py<ScanResults>> {
-        let results = self.inner.scan_file(path).map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+    fn scan_file(
+        &mut self,
+        py: Python<'_>,
+        path: PathBuf,
+    ) -> PyResult<Py<ScanResults>> {
+        self.scan_detached(py, |s| s.scan_file(path))
     }
 
     /// Like [`Scanner::scan_file`], but allows to specify additional scan options.
     fn scan_file_with_options(
         &mut self,
+        py: Python<'_>,
         path: PathBuf,
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
-        let results = self
-            .inner
-            .scan_file_with_options(path, yrx::ScanOptions::from(options))
-            .map_err(map_scan_err)?;
-        Python::attach(|py| scan_results_to_py(py, results))
+        let options = yrx::ScanOptions::from(options);
+        self.scan_detached(py, |s| s.scan_file_with_options(path, options))
     }
 }
 
@@ -1392,25 +1448,43 @@ impl RulesIter {
 #[pymethods]
 impl Rules {
     /// Scans in-memory data with these rules.
-    fn scan(&self, data: &[u8]) -> PyResult<Py<ScanResults>> {
-        let mut scanner = yrx::Scanner::new(&self.inner.rules);
-        let results = scanner
-            .scan(data)
-            .map_err(|err| ScanError::new_err(err.to_string()))?;
-        Python::attach(|py| scan_results_to_py(py, results))
+    fn scan(
+        &self,
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<ScanResults>> {
+        let data = Data::new(py, data)?;
+        let rules = &self.inner.rules;
+        let result = py.detach(|| {
+            let mut scanner = yrx::Scanner::new(rules);
+            let results = scanner
+                .scan(data.as_bytes())
+                .map_err(|err| ScanError::new_err(err.to_string()))?;
+            Python::attach(|py| scan_results_to_py(py, results))
+        });
+        data.release(py);
+        result
     }
 
     /// Scans in-memory data with these rules.
     fn scan_with_options(
         &self,
-        data: &[u8],
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
         options: &ScanOptions,
     ) -> PyResult<Py<ScanResults>> {
-        let mut scanner = yrx::Scanner::new(&self.inner.rules);
-        let results = scanner
-            .scan_with_options(data, yrx::ScanOptions::from(options))
-            .map_err(|err| ScanError::new_err(err.to_string()))?;
-        Python::attach(|py| scan_results_to_py(py, results))
+        let data = Data::new(py, data)?;
+        let rules = &self.inner.rules;
+        let options = yrx::ScanOptions::from(options);
+        let result = py.detach(|| {
+            let mut scanner = yrx::Scanner::new(rules);
+            let results = scanner
+                .scan_with_options(data.as_bytes(), options)
+                .map_err(|err| ScanError::new_err(err.to_string()))?;
+            Python::attach(|py| scan_results_to_py(py, results))
+        });
+        data.release(py);
+        result
     }
 
     /// Serializes the rules into a file-like object.
@@ -1422,6 +1496,11 @@ impl Rules {
     }
 
     /// Deserializes rules from a file-like object.
+    ///
+    /// As long as the content was produced by `serialize_into` you are safe.
+    /// But you should never attempt to deserialize content that was produced
+    /// or could have been manipulated by a third party. This implies a
+    /// security risk and your program may panic while scanning.
     #[staticmethod]
     fn deserialize_from(file: Py<PyAny>) -> PyResult<Py<Rules>> {
         let rules = yrx::Rules::deserialize_from(PyReader::new(file)?)
@@ -1446,6 +1525,85 @@ impl Rules {
     /// Returns a list of modules imported by the rules.
     fn imports(&self) -> PyResult<Vec<&str>> {
         Ok(self.inner.rules.imports().collect())
+    }
+}
+
+/// Data to be scanned, obtained from any object that implements the buffer
+/// protocol, like `bytes`, `bytearray`, `memoryview` or `mmap`.
+///
+/// `bytes` objects are borrowed directly without acquiring a `Py_buffer`.
+/// Other read-only buffers are scanned in place, without copying them. Writable
+/// buffers are copied while the GIL is held, because once the GIL is released
+/// another thread could modify them in the middle of the scan. Notice that a
+/// read-only buffer is not necessarily immutable, a read-only `memoryview`
+/// of a `bytearray` can still change through the `bytearray`. Callers must
+/// not modify the underlying object while the scan is in progress, the same
+/// way that files must not be modified while `scan_file` is scanning them.
+enum Data<'a> {
+    Bytes(&'a [u8]),
+    Borrowed(PyUntypedBuffer),
+    Copied(Vec<u8>),
+}
+
+impl<'a> Data<'a> {
+    fn new(py: Python<'_>, obj: &'a Bound<'_, PyAny>) -> PyResult<Self> {
+        // Fast path for `bytes`: avoids heap-allocating a `Py_buffer` and
+        // acquiring/releasing it through the C API.
+        if let Ok(bytes) = obj.cast_exact::<PyBytes>() {
+            return Ok(Data::Bytes(bytes.as_bytes()));
+        }
+
+        let buf = PyUntypedBuffer::get(obj)?;
+        let typed = match buf.as_typed::<u8>() {
+            Ok(typed) => typed,
+            Err(err) => {
+                buf.release(py);
+                return Err(err);
+            }
+        };
+
+        if !typed.is_c_contiguous() {
+            buf.release(py);
+            return Err(PyBufferError::new_err("buffer is not contiguous"));
+        }
+
+        if typed.readonly() {
+            Ok(Data::Borrowed(buf))
+        } else {
+            let vec = typed.to_vec(py);
+            buf.release(py);
+            Ok(Data::Copied(vec?))
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Data::Bytes(bytes) => bytes,
+            // An empty buffer can have a null pointer, which is not valid
+            // for `from_raw_parts`.
+            Data::Borrowed(buf) if buf.item_count() > 0 => {
+                // SAFETY: the buffer is contiguous, made of `u8` items (checked
+                // via `as_typed::<u8>()`), and it stays alive while `self` is
+                // borrowed. Its content must not change during the scan, see
+                // the comment above.
+                unsafe {
+                    std::slice::from_raw_parts(
+                        buf.buf_ptr() as *const u8,
+                        buf.item_count(),
+                    )
+                }
+            }
+            Data::Borrowed(_) => &[],
+            Data::Copied(data) => data.as_slice(),
+        }
+    }
+
+    /// Explicitly releases the underlying Python buffer while the GIL is held,
+    /// avoiding `Python::try_attach` in `PyUntypedBuffer::drop`.
+    fn release(self, py: Python<'_>) {
+        if let Data::Borrowed(buf) = self {
+            buf.release(py);
+        }
     }
 }
 

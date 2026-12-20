@@ -1563,7 +1563,7 @@ impl IR {
                 // quantifier requires every pattern in the set to match at
                 // `<const>` (e.g., `all of ($a*) at 0` or `any of ($a) at 0`).
                 (Expr::OfPatternSet(of), _) => {
-                    if let MatchAnchor::At(offset_expr) = of.anchor
+                    if let OfAnchor::At { offset: offset_expr, .. } = of.anchor
                         && quantifier_requires_all(
                             &of.quantifier,
                             of.items.len(),
@@ -2691,7 +2691,7 @@ impl IR {
         quantifier: Quantifier,
         for_vars: ForVars,
         items: Vec<PatternIdx>,
-        anchor: MatchAnchor,
+        anchor: OfAnchor,
     ) -> ExprId {
         let expr_id = ExprId::from(self.nodes.len());
         match quantifier {
@@ -2701,11 +2701,11 @@ impl IR {
             _ => {}
         }
         match &anchor {
-            MatchAnchor::None => {}
-            MatchAnchor::At(expr) => {
-                self.parents[expr.0 as usize] = expr_id;
+            OfAnchor::None => {}
+            OfAnchor::At { offset, .. } => {
+                self.parents[offset.0 as usize] = expr_id;
             }
-            MatchAnchor::In(range) => {
+            OfAnchor::In { range, .. } => {
                 self.parents[range.lower_bound.0 as usize] = expr_id;
                 self.parents[range.upper_bound.0 as usize] = expr_id;
             }
@@ -3440,7 +3440,60 @@ pub(crate) struct OfPatternSet {
     pub quantifier: Quantifier,
     pub items: Vec<PatternIdx>,
     pub for_vars: ForVars,
-    pub anchor: MatchAnchor,
+    pub anchor: OfAnchor,
+}
+
+/// Anchor for an [`OfPatternSet`] expression.
+///
+/// Each `Option<Var>` is `Some` when the corresponding anchor expression is
+/// not a constant and must be evaluated once into a variable before the loop.
+pub(crate) enum OfAnchor {
+    None,
+    At {
+        offset: ExprId,
+        /// Pre-evaluated offset when `offset` is not a constant.
+        var: Option<Var>,
+    },
+    In {
+        range: Range,
+        /// Pre-evaluated lower bound when it is not a constant.
+        lower_bound_var: Option<Var>,
+        /// Pre-evaluated upper bound when it is not a constant.
+        upper_bound_var: Option<Var>,
+    },
+}
+
+impl OfAnchor {
+    pub fn shift(&mut self, after: i32, amount: i32) {
+        match self {
+            Self::None => {}
+            Self::At { var, .. } => {
+                if let Some(var) = var {
+                    var.shift(after, amount);
+                }
+            }
+            Self::In { lower_bound_var, upper_bound_var, .. } => {
+                if let Some(var) = lower_bound_var {
+                    var.shift(after, amount);
+                }
+                if let Some(var) = upper_bound_var {
+                    var.shift(after, amount);
+                }
+            }
+        }
+    }
+
+    pub fn max_index(&self) -> Option<i32> {
+        match self {
+            Self::None => None,
+            Self::At { var, .. } => var.map(|v| v.index()),
+            Self::In { lower_bound_var, upper_bound_var, .. } => {
+                lower_bound_var
+                    .map(|v| v.index())
+                    .max(upper_bound_var.map(|v| v.index()))
+            }
+        }
+    }
 }
 
 /// A `for .. of` expression (e.g `for all of them : (..)`,
@@ -3656,7 +3709,12 @@ impl Expr {
                 with.declarations.iter().map(|(v, _)| v.index()).max()
             }
             Expr::OfExprTuple(of) => Some(of.for_vars.max_index()),
-            Expr::OfPatternSet(of) => Some(of.for_vars.max_index()),
+            Expr::OfPatternSet(of) => of
+                .anchor
+                .max_index()
+                .into_iter()
+                .chain(std::iter::once(of.for_vars.max_index()))
+                .max(),
             Expr::ForOf(for_of) => Some(for_of.for_vars.max_index()),
             Expr::ForIn(for_in) => for_in
                 .variables
@@ -3702,6 +3760,7 @@ impl Expr {
 
             Expr::OfPatternSet(of) => {
                 of.for_vars.shift(from_index, shift_amount);
+                of.anchor.shift(from_index, shift_amount);
             }
 
             Expr::ForOf(for_of) => {
@@ -3877,7 +3936,15 @@ impl Expr {
 
             Expr::OfPatternSet(of) => {
                 replace_in_quantifier(&mut of.quantifier);
-                replace_in_anchor(&mut of.anchor);
+                match &mut of.anchor {
+                    OfAnchor::None => {}
+                    OfAnchor::At { offset, .. } => {
+                        if *offset == child {
+                            *offset = replacement;
+                        }
+                    }
+                    OfAnchor::In { range, .. } => replace_in_range(range),
+                }
             }
 
             Expr::ForOf(for_of) => {

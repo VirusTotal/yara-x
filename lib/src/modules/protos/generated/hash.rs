@@ -128,8 +128,10 @@ impl ::protobuf::reflect::ProtobufValue for Hash {
 }
 
 static file_descriptor_proto_data: &'static [u8] = b"\
-    \n\nhash.proto\x12\x04hash\x1a\nyara.proto\"\x06\n\x04HashB\"\xfa\x92\
-    \x19\x1e\n\x04hash\x12\thash.Hash\x1a\x0bhash-moduleb\x06proto2\
+    \n\nhash.proto\x12\x04hash\x1a\nyara.proto\"\x06\n\x04HashBx\xfa\x92\x19\
+    t\n\x04hash\x12\thash.Hash\x1a\x0bhash-module\"TProvides\x20functions\
+    \x20for\x20computing\x20MD5,\x20SHA-1,\x20SHA-256,\x20CRC32,\x20and\x20c\
+    hecksum32\x20digests.b\x06proto2\
 ";
 
 /// `FileDescriptorProto` object which was a source for this generated file

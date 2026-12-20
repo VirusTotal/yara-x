@@ -74,7 +74,6 @@ SOURCE_FILE@0..132
 ERRORS:
 - [44..45]: expecting `=`, found `:`
 - [48..49]: expecting expression or identifier, found `}`
-- [132..132]: expecting `)`, found end of file
 - [85..94]: expecting BYTE or `(`, found `condition`
 - [96..97]: expecting expression or identifier, found `}`
 - [132..132]: expecting BYTE or `(`, found end of file

@@ -4,7 +4,7 @@ cpusubtype: 0x3
 filetype: 8
 ncmds: 28
 sizeofcmds: 2936
-flags: 0x18085
+flags: 0x18085  # MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_WEAK_DEFINES | MH_BINDS_TO_WEAK
 reserved: 0
 number_of_segments: 3
 source_version: "0.0.0.0.0"

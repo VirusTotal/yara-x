@@ -35,6 +35,7 @@ Commands:
   scan        Scan a file or directory
   compile     Compile rules to binary form
   dump        Show the data produced by YARA modules for a file
+  modules     Inspect available YARA modules
   deps        Show rule dependencies
   fmt         Format YARA source files
   fix         Utilities for fixing source code
@@ -54,9 +55,11 @@ Click on the commands below to learn more about them:
 * [`scan`](#scan)
 * [`compile`](#compile)
 * [`dump`](#dump)
+* [`modules`](#modules)
 * [`deps`](#deps)
 * [`fmt`](#fmt)
 * [`fix`](#fix)
+* [`completion`](#completion)
 
 ------
 
@@ -173,6 +176,23 @@ directory itself is never opened. On Windows, matching is case-insensitive.
 yr scan --recursive --exclude ./files/private rules.yar ./files
 yr scan --exclude ./files/excluded.bin --exclude ./files/private rules.yar ./files
 ```
+
+### --fast-scan, -f
+
+Enables fast-scan mode.
+
+In fast-scan mode, scanning is optimized for speed by avoiding tracking multiple
+matches for patterns when they are only used in simple boolean checks. The
+scanner stops tracking matches for a pattern as soon as the first match is
+found, provided that the pattern is not used in any context that requires
+knowing all occurrences (like `#a`, `@a`, `!a`).
+
+As a consequence, options like `--print-strings` won't output all matching
+patterns, but only the first occurrence of some of the patterns.
+
+### --ignore-invalid-rules
+
+Ignores rules that fail to compile and continues with the valid ones.
 
 ### --ignore-module \<MODULE\>
 
@@ -386,7 +406,9 @@ CPU cores.
 
 ### --timeout \<SECONDS\>
 
-Abort scanning after the given number of seconds.
+Abort scanning after the given number of seconds. The timeout applies to the
+entire scan operation (not per file). When the timeout is exceeded, scanning is
+aborted and `yr` exits with code `124`.
 
 
 ------
@@ -413,6 +435,10 @@ separated by a semicolon (`:`), like in `my_namespace:my_rules.yar`. All
 rules in the path will be put under the specified namespace, isolated from
 rules in other namespaces.
 
+### --define <VAR=VALUE>
+
+See [--define](#--define-varvalue) for the scan command.
+
 ### --disable-warnings
 
 See [--disable-warnings](#--disable-warnings) for the scan command.
@@ -420,6 +446,10 @@ See [--disable-warnings](#--disable-warnings) for the scan command.
 ### --include-dir <PATH>, -I <PATH>
 
 See [--include-dir](#--include-dir-path--i-path) for the scan command.
+
+### --ignore-invalid-rules
+
+See [--ignore-invalid-rules](#--ignore-invalid-rules) for the scan command.
 
 ### --ignore-module <MODULE>
 
@@ -465,8 +495,8 @@ value is `yaml`.
 ### --module, -m <module>
 
 Specify the modules that you are interested in. Possible values
-are: `lnk`, `macho`, `elf`, `pe` and `dotnet`. By default all modules are tried,
-but only the modules that produced some information will appear in the output.
+are: `lnk`, `macho`, `elf`, `pe`, `dotnet`, `olecf`, `vba`, `crx`, `dex` and
+`zip`. By default all modules are tried, but only the modules that produced some information will appear in the output.
 
 This option can be used multiple times for specifying more than one module.
 For example:
@@ -483,6 +513,53 @@ By default, both YAML and JSON outputs contains colors that improves their
 legibility, this option turns off colors. When the output of this command is
 redirected from stdout to a file, colors are turned off automatically, even
 if `--no-colors` is missing.
+
+------
+
+## modules
+
+Shows information about the modules that are available in your version of `yr`.
+
+```
+yr modules [COMMAND]
+```
+
+This command has two sub-commands:
+
+* [`list`](#list)  List the available modules
+* [`documentation`](#documentation)  Print the documentation for a module
+
+### list
+
+Prints the name of every module included in `yr`, with a short description of
+what it does.
+
+```
+> yr modules list
+console  Exports functions for logging messages during rule condition evaluation.
+crx      Parses Chrome Extension (CRX) packages and exposes their metadata.
+cuckoo   Provides functions for matching against Cuckoo Sandbox behavior reports.
+...
+```
+
+### documentation
+
+Prints the reference documentation for a module in Markdown format, including
+its fields, types, flags, constants, enums and functions. This command can be
+abbreviated as `yr modules doc`.
+
+```
+yr modules documentation <MODULE>
+```
+
+The documentation is written to the standard output, so you can redirect it to
+a file:
+
+```
+yr modules documentation pe > pe.md
+```
+
+------
 
 ## fmt
 
@@ -564,7 +641,29 @@ options as the compile command; however, instead of outputting a compiled rules 
 it directly modifies the source files to fix the warnings.
 
 ```
-yr fix encoding [OPTIONS] <RULES_PATH>
+yr fix warnings [OPTIONS] <RULES_PATH>
+```
+
+------
+
+## completion
+
+Outputs shell completion code for the specified shell.
+
+The syntax for this command is:
+
+```
+yr completion <SHELL>
+```
+
+`<SHELL>` is one of `bash`, `elvish`, `fish`, `powershell` or `zsh`.
+
+The command writes the completion script to the standard output, so it must be
+redirected to the location where the shell looks for completions. For example:
+
+```
+yr completion bash > $(brew --prefix)/etc/bash_completion.d/yr
+yr completion zsh > "${fpath[1]}/_yr"
 ```
 
 ------

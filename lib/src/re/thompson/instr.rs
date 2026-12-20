@@ -588,9 +588,10 @@ impl<'a> ClassRanges<'a> {
     }
 
     /// Returns true if the class contains the given byte.
+    #[inline(always)]
     pub fn contains(&self, byte: u8) -> bool {
-        for range in self.ranges() {
-            if (range.0..=range.1).contains(&byte) {
+        for &[start, end] in self.0.as_chunks::<2>().0 {
+            if byte >= start && byte <= end {
                 return true;
             }
         }
@@ -623,12 +624,13 @@ impl<'a> ClassBitmap<'a> {
     }
 
     /// Returns true if the class contains the given byte.
-    #[inline]
+    #[inline(always)]
     pub fn contains(&self, byte: u8) -> bool {
-        unsafe {
-            *BitSlice::<_, Lsb0>::from_slice(self.0)
-                .get_unchecked(byte as usize)
-        }
+        debug_assert_eq!(self.0.len(), 32);
+        // SAFETY: `ClassBitmap` always wraps a 32-byte (256-bit) slice, and
+        // `(byte >> 3) < 32` for every `u8`.
+        let word = unsafe { *self.0.get_unchecked((byte >> 3) as usize) };
+        (word >> (byte & 7)) & 1 != 0
     }
 }
 

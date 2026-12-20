@@ -113,7 +113,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-        - cp39
+        - cp311
         - pp311
         build:
         - linux-intel
@@ -180,7 +180,7 @@ jobs:
       run: pip install -U setuptools wheel twine cibuildwheel platformdirs
 
     - name: Build sdist
-      if: matrix.build == 'linux-intel' && matrix.python-version == 'cp39'
+      if: matrix.build == 'linux-intel' && matrix.python-version == 'cp311'
       run: |
         pip install "maturin>=1.8.2"
         maturin sdist --manifest-path py/Cargo.toml -o wheelhouse
@@ -216,7 +216,7 @@ jobs:
         path: ./wheelhouse/*.whl
 
     - name: Upload artifacts
-      if: matrix.build == 'linux-intel' && matrix.python-version == 'cp39'
+      if: matrix.build == 'linux-intel' && matrix.python-version == 'cp311'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: pypi-source-${{ strategy.job-index }}

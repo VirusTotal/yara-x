@@ -7,6 +7,7 @@ option (yara.module_options) = {
   name: "vba"
   root_message: "vba.Vba"
   cargo_feature: "vba-module"
+  description: "Extracts VBA (Visual Basic for Applications) macros and project metadata from Office documents."
 };
 
 enum ModuleType {

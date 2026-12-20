@@ -4,7 +4,6 @@ This allows creating YARA rules based on PE metadata, including sections,
 imports and exports, resources, etc.
  */
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::slice::Iter;
 
@@ -27,17 +26,14 @@ mod tests;
 pub mod parser;
 mod rva2off;
 
-thread_local!(
-    static IMPHASH_CACHE: RefCell<Option<String>> =
-        const { RefCell::new(None) };
-
-    static CHECKSUM_CACHE: RefCell<Option<i64>> = const { RefCell::new(None) };
-);
+/// Results memoized by the module's functions for the current scan.
+#[derive(Default)]
+struct Cache {
+    imphash: Option<String>,
+    checksum: Option<i64>,
+}
 
 fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<PE, ModuleError> {
-    IMPHASH_CACHE.with(|cache| *cache.borrow_mut() = None);
-    CHECKSUM_CACHE.with(|cache| *cache.borrow_mut() = None);
-
     match parser::PE::parse(data) {
         Ok(pe) => Ok(pe.into()),
         Err(_) => {
@@ -134,8 +130,7 @@ fn calculate_checksum(ctx: &mut ScanContext) -> Option<i64> {
     // in the header is not aligned to a 4-bytes boundary. Such files are not
     // very common, but they do exist. Example:
     // af3f20a9272489cbef4281c8c86ad42ccfb04ccedd3ada1e8c26939c726a4c8e
-    let cached: Option<i64> =
-        CHECKSUM_CACHE.with(|cache| -> Option<i64> { *cache.borrow() });
+    let cached = ctx.module_state::<Cache>().checksum;
 
     if cached.is_some() {
         return cached;
@@ -175,9 +170,7 @@ fn calculate_checksum(ctx: &mut ScanContext) -> Option<i64> {
     sum &= 0xffff;
     sum = sum.wrapping_add(data.len() as u32);
 
-    CHECKSUM_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(sum.into());
-    });
+    ctx.module_state::<Cache>().checksum = Some(sum.into());
 
     Some(sum.into())
 }
@@ -230,12 +223,9 @@ fn section_index_offset(ctx: &ScanContext, offset: i64) -> Option<i64> {
 /// The resulting hash string is consistently in lowercase.
 #[module_export]
 fn imphash(ctx: &mut ScanContext) -> Option<Lowercase<FixedLenString<32>>> {
-    let cached =
-        IMPHASH_CACHE.with(|cache| -> Option<Lowercase<FixedLenString<32>>> {
-            cache.borrow().as_deref().map(|s| {
-                Lowercase::<FixedLenString<32>>::from_slice(ctx, s.as_bytes())
-            })
-        });
+    let cached = ctx.module_state::<Cache>().imphash.as_deref().map(|s| {
+        Lowercase::<FixedLenString<32>>::from_slice(ctx, s.as_bytes())
+    });
 
     if cached.is_some() {
         return cached;
@@ -271,9 +261,7 @@ fn imphash(ctx: &mut ScanContext) -> Option<Lowercase<FixedLenString<32>>> {
 
     let digest = hex::encode(md5_hash.finalize());
 
-    IMPHASH_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(digest.clone());
-    });
+    ctx.module_state::<Cache>().imphash = Some(digest.clone());
 
     Some(Lowercase::<FixedLenString<32>>::new(digest))
 }

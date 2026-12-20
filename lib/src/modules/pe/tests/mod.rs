@@ -642,3 +642,171 @@ fn valid_on() {
         &pe
     );
 }
+
+#[test]
+fn signature_cert_table_not_at_end_of_file() {
+    let pe = create_binary_from_zipped_ihex(
+        "src/modules/pe/tests/testdata/111aeddc6a6dbf64b28cb565aa12af9ee3cc0a56ce31e4da0068cf6b474c3288.in.zip",
+    );
+
+    rule_true!(
+        r#"
+        import "pe"
+        rule test {
+          condition:
+            pe.is_signed and pe.signatures[0].verified
+        }
+        "#,
+        &pe
+    );
+
+    // Offset of the security entry in the data directory of this 32-bit PE.
+    // The entry is not covered by the Authenticode hash.
+    let pe_hdr = u32::from_le_bytes(pe[0x3c..0x40].try_into().unwrap());
+    let entry = pe_hdr as usize + 24 + 96 + 4 * 8;
+
+    let offset = u32::from_le_bytes(pe[entry..entry + 4].try_into().unwrap());
+    let size =
+        u32::from_le_bytes(pe[entry + 4..entry + 8].try_into().unwrap());
+
+    assert_eq!(offset as usize + size as usize, pe.len());
+
+    // Insert some data between the signed content and the certificate table,
+    // and change the security entry so that it points to the new location of
+    // the certificate table. The size in the entry is also increased, trying
+    // to exclude the inserted data from the Authenticode hash. The resulting
+    // certificate table goes beyond the end of the file, and the signature
+    // must not be verified.
+    let inserted = [0x41_u8; 1024];
+
+    for tampered_size in [size + inserted.len() as u32, u32::MAX] {
+        let mut tampered = pe.clone();
+
+        tampered.splice(offset as usize..offset as usize, inserted);
+        tampered[entry..entry + 4].copy_from_slice(
+            &(offset + inserted.len() as u32).to_le_bytes(),
+        );
+        tampered[entry + 4..entry + 8]
+            .copy_from_slice(&tampered_size.to_le_bytes());
+
+        rule_true!(
+            r#"
+            import "pe"
+            rule test {
+              condition:
+                pe.number_of_signatures == 1 and
+                not pe.signatures[0].verified and
+                not pe.is_signed
+            }
+            "#,
+            &tampered
+        );
+    }
+}
+
+#[test]
+fn imports_dll_name_spaces() {
+    let base_pe = create_binary_from_zipped_ihex(
+        "src/modules/pe/tests/testdata/2775d97f8bdb3311ace960a42eee35dbec84b9d71a6abbacb26c14e83f5897e4.in.zip",
+    );
+
+    // Offset of `KERNEL32.dll\0\0` in this PE's import table.
+    let needle = b"KERNEL32.dll\0\0";
+    let offset = base_pe
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("KERNEL32.dll\\0\\0 not found");
+
+    // Trailing space: accepted during parsing and matched raw (case-insensitively),
+    // matching legacy YARA's behavior.
+    {
+        let mut pe = base_pe.clone();
+        pe[offset..offset + needle.len()].copy_from_slice(b"KERNEL32.dll \0");
+
+        rule_true!(
+            r#"
+            import "pe"
+            rule test {
+              condition:
+                pe.imports("kernel32.dll ") == 17 and
+                pe.imports("kernel32.dll ", "InterlockedExchange") and
+                not pe.imports("kernel32.dll", "InterlockedExchange") and
+                pe.imports(/kernel32\.dll\s*$/i, /InterlockedExchange/) == 1 and
+                defined pe.import_rva("kernel32.dll ", "InterlockedExchange") and
+                not defined pe.import_rva("kernel32.dll", "InterlockedExchange") and
+                pe.import_details[0].library_name == "KERNEL32.dll "
+            }
+            "#,
+            &pe
+        );
+    }
+
+    // Interior space: accepted as a valid DLL name.
+    {
+        let mut pe = base_pe.clone();
+        pe[offset..offset + needle.len()].copy_from_slice(b"KER EL32.dll\0\0");
+
+        rule_true!(
+            r#"
+            import "pe"
+            rule test {
+              condition:
+                pe.imports("ker el32.dll") == 17 and
+                pe.imports("ker el32.dll", "InterlockedExchange") and
+                not pe.imports("kernel32.dll", "InterlockedExchange") and
+                defined pe.import_rva("ker el32.dll", "InterlockedExchange") and
+                pe.import_details[0].library_name == "KER EL32.dll"
+            }
+            "#,
+            &pe
+        );
+    }
+
+    // Leading space: accepted during parsing and matched raw.
+    {
+        let mut pe = base_pe.clone();
+        pe[offset..offset + needle.len()].copy_from_slice(b" KERNEL32.dll\0");
+
+        rule_true!(
+            r#"
+            import "pe"
+            rule test {
+              condition:
+                pe.imports(" kernel32.dll", "InterlockedExchange") and
+                not pe.imports("kernel32.dll", "InterlockedExchange") and
+                pe.import_details[0].library_name == " KERNEL32.dll"
+            }
+            "#,
+            &pe
+        );
+    }
+
+    // Delayed import with trailing space.
+    let delayed_pe = create_binary_from_zipped_ihex(
+        "src/modules/pe/tests/testdata/079a472d22290a94ebb212aa8015cdc8dd28a968c6b4d3b88acdd58ce2d3b885.in.zip",
+    );
+    let qdb_needle = b"QDB.dll\0\0";
+    let qdb_offset = delayed_pe
+        .windows(qdb_needle.len())
+        .position(|w| w == qdb_needle)
+        .expect("QDB.dll\\0\\0 not found");
+
+    let mut pe = delayed_pe.clone();
+    pe[qdb_offset..qdb_offset + qdb_needle.len()].copy_from_slice(b"QDB.dll \0");
+
+    rule_true!(
+        r#"
+        import "pe"
+        rule test {
+          condition:
+            pe.imports(pe.IMPORT_DELAYED, "QDB.dll ", 95) and
+            pe.imports(pe.IMPORT_DELAYED, "QDB.dll ", "ord102") and
+            not pe.imports(pe.IMPORT_DELAYED, "QDB.dll", 95) and
+            pe.delayed_import_rva("QDB.dll ", 95) == 16416 and
+            pe.delayed_import_rva("QDB.dll ", "ord102") == 16412 and
+            not defined pe.delayed_import_rva("QDB.dll", 95)
+        }
+        "#,
+        &pe
+    );
+}

@@ -80,11 +80,10 @@ See the [`lookup_field`] function.
 use std::any::{TypeId, type_name};
 use std::borrow::Cow;
 use std::mem;
-use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::{LazyLock, OnceLock};
 
-use bstr::{BString, ByteSlice};
+use bstr::BString;
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 use yara_x_macros::wasm_export;
@@ -706,6 +705,18 @@ macro_rules! impl_wasm_exported_fn {
                         )*
 
                         let result = (self.target_fn)(&mut caller, $($args),*);
+
+                        // The WASM runtime checks the epoch deadline only at
+                        // function entries and loop headers, not when the
+                        // WASM code calls a host function. A condition can be
+                        // a long sequence of calls to expensive functions
+                        // without any loop in between, so the deadline must
+                        // also be checked here. Otherwise, such a condition
+                        // keeps running long after the timeout has expired.
+                        if caller.data().deadline_reached() {
+                            return Err(ScanError::Timeout.into());
+                        }
+
                         let result = result.values(caller.data_mut());
 
                         let result_slice = result.as_slice();
@@ -935,7 +946,7 @@ pub(crate) fn search_for_patterns(caller: &mut Caller<'_, ScanContext>) {
     // to abort the execution of rule conditions as soon as possible
     // after the timeout was detected by `search_for_patterns`.
     if matches!(
-        caller.data_mut().search_for_patterns(),
+        ScanContext::search_for_patterns_from_wasm(caller),
         Err(ScanError::Timeout)
     ) {
         caller.as_context_mut().set_epoch_deadline(0);
@@ -948,7 +959,7 @@ pub(crate) fn rule_match(
     caller: &mut Caller<'_, ScanContext>,
     rule_id: RuleId,
 ) {
-    caller.data_mut().track_rule_match(rule_id);
+    ScanContext::track_rule_match(caller, rule_id);
 }
 
 /// Invoked from WASM to notify when a rule doesn't match.
@@ -957,7 +968,7 @@ pub(crate) fn rule_no_match(
     caller: &mut Caller<'_, ScanContext>,
     rule_id: RuleId,
 ) {
-    caller.data_mut().track_rule_no_match(rule_id);
+    ScanContext::track_rule_no_match(caller, rule_id);
 }
 
 /// Invoked from WASM to ask whether a pattern matches at a given file
@@ -976,9 +987,7 @@ pub(crate) fn is_pat_match_at(
     let Ok(offset) = usize::try_from(offset) else {
         return false;
     };
-    if let Some(matches) =
-        caller.data().tracker.pattern_matches.get(pattern_id)
-    {
+    if let Some(matches) = caller.data().tracker.get_matches(pattern_id) {
         matches.search(offset).is_ok()
     } else {
         false
@@ -997,10 +1006,8 @@ pub(crate) fn is_pat_match_in(
     lower_bound: i64,
     upper_bound: i64,
 ) -> bool {
-    if let Some(matches) =
-        caller.data().tracker.pattern_matches.get(pattern_id)
-    {
-        matches.matches_in_range(lower_bound..=upper_bound).is_positive()
+    if let Some(matches) = caller.data().tracker.get_matches(pattern_id) {
+        matches.has_match_in_range(lower_bound..=upper_bound)
     } else {
         false
     }
@@ -1020,13 +1027,6 @@ pub(crate) fn pat_range_match(
 ) -> bool {
     assert!(pattern_id_start <= pattern_id_end);
 
-    // TODO: We could use RangeInclusive<PatternId>, but iterating over it
-    // requires that PatternId implements `iter::Step` which is currently a
-    // nightly-only experimental API:
-    // https://doc.rust-lang.org/std/iter/trait.Step.html
-    let range: RangeInclusive<usize> =
-        pattern_id_start.into()..=pattern_id_end.into();
-
     // Negative values, which are possible only when the quantifier is computed
     // at runtime (e.g: `int8(0) of ($a, $b)`), can't be satisfied. The same
     // applies to unsigned quantifiers greater than i64::MAX, which are received
@@ -1037,31 +1037,33 @@ pub(crate) fn pat_range_match(
 
     let ctx = caller.data();
 
-    if ctx.tracker.pattern_matches.is_empty() {
+    if !ctx.tracker.has_pattern_matches {
         return required == 0;
     }
 
-    let mut num_matches = 0;
-
-    for pattern_id in range {
-        let match_found = ctx
-            .tracker
-            .pattern_matches
-            .get(pattern_id.into())
-            .is_some_and(|matches| matches.len() > 0);
-
-        if match_found {
-            num_matches += 1;
-        }
-    }
+    let start: usize = pattern_id_start.into();
+    let end: usize = pattern_id_end.into();
+    let bits = &ctx.tracker.matching_patterns[start..=end];
 
     // `0 of them` means that no pattern matches, like `none of them`, which
     // is how the other `of` expressions behave too.
     if required == 0 {
-        return num_matches == 0;
+        return !bits.any();
     }
 
-    num_matches >= required
+    if required == 1 {
+        return bits.any();
+    }
+
+    if required > bits.len() {
+        return false;
+    }
+
+    if required == bits.len() {
+        return bits.all();
+    }
+
+    bits.count_ones() >= required
 }
 
 /// Invoked from WASM to ask for the number of matches for a pattern.
@@ -1070,9 +1072,7 @@ pub(crate) fn pat_matches(
     caller: &mut Caller<'_, ScanContext>,
     pattern_id: PatternId,
 ) -> i64 {
-    if let Some(matches) =
-        caller.data().tracker.pattern_matches.get(pattern_id)
-    {
+    if let Some(matches) = caller.data().tracker.get_matches(pattern_id) {
         matches.len().try_into().unwrap()
     } else {
         0
@@ -1091,9 +1091,7 @@ pub(crate) fn pat_matches_in(
     lower_bound: i64,
     upper_bound: i64,
 ) -> i64 {
-    if let Some(matches) =
-        caller.data().tracker.pattern_matches.get(pattern_id)
-    {
+    if let Some(matches) = caller.data().tracker.get_matches(pattern_id) {
         matches.matches_in_range(lower_bound..=upper_bound)
     } else {
         0
@@ -1111,9 +1109,7 @@ pub(crate) fn pat_length(
     pattern_id: PatternId,
     index: i64,
 ) -> Option<i64> {
-    if let Some(matches) =
-        caller.data().tracker.pattern_matches.get(pattern_id)
-    {
+    if let Some(matches) = caller.data().tracker.get_matches(pattern_id) {
         let index: usize = index.try_into().ok()?;
         // Index is 1-based, convert it to 0-based before calling `matches.get`
         let m = matches.get(index.checked_sub(1)?)?;
@@ -1134,9 +1130,7 @@ pub(crate) fn pat_offset(
     pattern_id: PatternId,
     index: i64,
 ) -> Option<i64> {
-    if let Some(matches) =
-        caller.data().tracker.pattern_matches.get(pattern_id)
-    {
+    if let Some(matches) = caller.data().tracker.get_matches(pattern_id) {
         let index: usize = index.try_into().ok()?;
         // Index is 1-based, convert it to 0-based before calling `matches.get`
         let m = matches.get(index.checked_sub(1)?)?;
@@ -1513,7 +1507,7 @@ macro_rules! gen_map_lookup_by_index_fn {
         ) -> (Rc<BString>, $val) {
             map.with_string_keys()
                 .get_index(index as usize)
-                .map(|(key, value)| (Rc::new(key.clone()), value.$as()))
+                .map(|(key, value)| (key.0.clone(), value.$as()))
                 .unwrap()
         }
     };
@@ -1606,9 +1600,7 @@ pub(crate) fn map_lookup_by_index_string_string(
 ) -> (Rc<BString>, Rc<BString>) {
     map.with_string_keys()
         .get_index(index as usize)
-        .map(|(key, value)| {
-            (Rc::new(key.as_bstr().to_owned()), value.as_string())
-        })
+        .map(|(key, value)| (key.0.clone(), value.as_string()))
         .unwrap()
 }
 
@@ -1632,9 +1624,7 @@ pub(crate) fn map_lookup_by_index_string_struct(
 ) -> (Rc<BString>, Rc<Struct>) {
     map.with_string_keys()
         .get_index(index as usize)
-        .map(|(key, value)| {
-            (Rc::new(key.as_bstr().to_owned()), value.as_struct())
-        })
+        .map(|(key, value)| (key.0.clone(), value.as_struct()))
         .unwrap()
 }
 

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::errors::VariableError;
 use crate::scanner::DataSnippets;
-use crate::scanner::context::{PinnedScanContext, ScanState};
+use crate::scanner::context::ScanState;
 use crate::{Rules, ScanError, ScanResults, Variable};
 
 /// Scans data in blocks
@@ -48,13 +48,16 @@ use crate::{Rules, ScanError, ScanResults, Variable};
 /// file. This makes it useful for streaming or memory-constrained scenarios,
 /// but it comes with important limitations compared to standard scanning:
 ///
-/// 1) Modules won't work. Parsers for structured formats (e.g., PE, ELF)
-///    require access to the entire file and cannot be applied in block
-///    scanning mode.
+/// 1) Modules that look at the scanned data won't work. Parsers for
+///    structured formats (e.g., PE, ELF) require access to the entire file
+///    and cannot be applied in block scanning mode, so their fields are
+///    `undefined`. Module functions that don't look at the scanned data, like
+///    the ones in the `string` and `time` modules, are unaffected.
 /// 2) Other modules like `hash` won't work either, as they require access to
 ///    all the scanned data during the evaluation of the rule's condition,
 ///    something that can't be guaranteed in block scanning mode. The hash
-///    functions will return `undefined` when used in a multi-block context.
+///    functions return `undefined` in block scanning mode, even when all the
+///    data is passed in a single block.
 /// 3) Built-in functions like `uint8`, `uint16`, `uint32`, etc., have the
 ///    same limitation. They also return `undefined` in block scanning mode.
 /// 4) The `filesize` keyword returns `undefined` in block scanning mode.
@@ -77,7 +80,7 @@ use crate::{Rules, ScanError, ScanResults, Variable};
 /// the scanner may try to verify this consistency, but only when some pattern
 /// matches in the overlapping region.
 pub struct Scanner<'r> {
-    ctx: PinnedScanContext<'r>,
+    scanner: crate::Scanner<'r>,
     needs_reset: bool,
     snippets: BTreeMap<usize, Vec<u8>>,
 }
@@ -86,7 +89,7 @@ impl<'r> Scanner<'r> {
     /// Creates a new block scanner.
     pub fn new(rules: &'r Rules) -> Scanner<'r> {
         Scanner {
-            ctx: PinnedScanContext::new(rules),
+            scanner: crate::Scanner::new(rules),
             needs_reset: true,
             snippets: BTreeMap::new(),
         }
@@ -99,7 +102,7 @@ impl<'r> Scanner<'r> {
     /// match context size is 0, which means that [`crate::Match::data_with_context`]
     /// will return exactly the same data as [`crate::Match::data`].
     pub fn match_context_size(&mut self, size: usize) -> &mut Self {
-        self.ctx.get_mut().match_context_size = size;
+        self.scanner.match_context_size(size);
         self
     }
 }
@@ -132,7 +135,7 @@ impl<'r> Scanner<'r> {
         // block after the scanner has been created, or when a previous scan
         // has finished and the scanner is going to be reused.
         if self.needs_reset {
-            self.ctx.get_mut().reset();
+            self.scanner.reset();
             self.needs_reset = false;
         }
         // Even when the scanner is not reset, we must clear unconfirmed matches
@@ -151,48 +154,63 @@ impl<'r> Scanner<'r> {
         // cannot span blocks. To maintain a simple, uniform rule — that matches
         // never cross block boundaries — we clear all unconfirmed matches here.
         else {
-            self.ctx.get_mut().tracker.unconfirmed_matches.clear();
+            self.scanner.ctx_mut().tracker.unconfirmed_matches.clear();
         }
 
-        let ctx = self.ctx.get_mut();
+        let ctx = self.scanner.ctx_mut();
 
         ctx.tracker.block_matches.get_or_insert_with(Vec::new).clear();
         ctx.scan_state = ScanState::ScanningBlock((base, data));
 
-        ctx.set_pattern_search_done(false);
         let search_res = ctx.search_for_patterns();
         ctx.scan_state = ScanState::Idle;
         search_res?;
 
         let context_size = ctx.match_context_size;
+        let block_end = base.saturating_add(data.len());
+        let ranges = ctx.tracker.block_matches.as_mut().unwrap();
 
-        // Gather snippets of data for every match newly inserted or extended
-        // in the block that was just scanned.
-        for match_range in
-            ctx.tracker.block_matches.as_mut().unwrap().drain(..)
-        {
+        // Expand every match newly inserted or extended in this block by
+        // `context_size`, clamped to the block boundaries, and express it as a
+        // block-relative range.
+        for range in ranges.iter_mut() {
             let context_start =
-                cmp::max(match_range.start.saturating_sub(context_size), base);
+                cmp::max(range.start.saturating_sub(context_size), base);
+            let context_end =
+                cmp::min(range.end.saturating_add(context_size), block_end);
+            *range = (context_start - base)..(context_end - base);
+        }
 
-            let context_end = cmp::min(
-                match_range.end.saturating_add(context_size),
-                base + data.len(),
-            );
+        // Merge overlapping and adjacent ranges so each byte in the block is
+        // copied at most once. Patterns with large jumps (e.g.
+        // `{ 4D 5A [0-] 50 45 00 00 }`) can produce O(N) matches that overlap
+        // almost completely; copying each match individually would allocate
+        // O(N^2) memory for a single block.
+        ranges.sort_unstable_by_key(|range| range.start);
+        ranges.dedup_by(|range, merged| {
+            if range.start <= merged.end {
+                merged.end = cmp::max(merged.end, range.end);
+                true
+            } else {
+                false
+            }
+        });
 
-            let block_start = context_start - base;
-            let block_end = context_end - base;
+        // Gather one snippet per merged range.
+        for range in ranges.drain(..) {
+            // Snippets are indexed by the offset where they start.
+            let snippet_offset = base + range.start;
 
-            if let Some(context_data) = data.get(block_start..block_end) {
-                // Snippets are indexed by the offset where the context starts.
-                match self.snippets.entry(context_start) {
+            if let Some(snippet_data) = data.get(range) {
+                match self.snippets.entry(snippet_offset) {
                     Entry::Occupied(mut entry) => {
                         let snippet = entry.get_mut();
-                        if context_data.len() > snippet.len() {
-                            entry.insert(context_data.to_vec());
+                        if snippet_data.len() > snippet.len() {
+                            entry.insert(snippet_data.to_vec());
                         }
                     }
                     Entry::Vacant(entry) => {
-                        entry.insert(context_data.to_vec());
+                        entry.insert(snippet_data.to_vec());
                     }
                 }
             } else {
@@ -209,20 +227,32 @@ impl<'r> Scanner<'r> {
     /// conditions of the YARA rules and produces the final scan results.
     pub fn finish(&mut self) -> Result<ScanResults<'_, 'r>, ScanError> {
         if self.needs_reset {
-            self.ctx.get_mut().reset();
+            self.scanner.reset();
         }
 
         self.needs_reset = true;
 
-        let ctx = self.ctx.get_mut();
+        // Take the snippets out of the scanner before evaluating conditions so
+        // that if evaluation fails (e.g. due to a timeout), they are dropped
+        // immediately rather than retained and leaked into the next scan.
+        let snippets = mem::take(&mut self.snippets);
 
-        ctx.eval_conditions()?;
+        // Copy any pattern matches found across the scanned blocks into WASM
+        // linear memory before evaluating rule conditions.
+        self.scanner.sync_patterns_bitmap();
 
-        ctx.scan_state = ScanState::Finished(DataSnippets::MultiBlock(
-            mem::take(&mut self.snippets),
-        ));
+        // In block scanning mode patterns are searched as each block is
+        // scanned, never lazily during condition evaluation because block data
+        // is no longer available here. Ensure the flag is set even when
+        // `finish` is called without scanning any blocks (e.g. an empty
+        // stream).
+        self.scanner.set_pattern_search_done(true);
+        self.scanner.eval_conditions()?;
 
-        Ok(ScanResults::new(ctx))
+        self.scanner.ctx_mut().scan_state =
+            ScanState::Finished(DataSnippets::MultiBlock(snippets));
+
+        Ok(ScanResults::new(&self.scanner))
     }
 
     /// Sets the value of a global variable.
@@ -241,7 +271,7 @@ impl<'r> Scanner<'r> {
     where
         VariableError: From<<T as TryInto<Variable>>::Error>,
     {
-        self.ctx.get_mut().set_global(ident, value)?;
+        self.scanner.set_global(ident, value)?;
         Ok(self)
     }
 
@@ -254,7 +284,7 @@ impl<'r> Scanner<'r> {
     /// the scanner could potentially continue running for a longer period than
     /// the specified timeout.
     pub fn set_timeout(&mut self, timeout: Duration) -> &mut Self {
-        self.ctx.get_mut().set_timeout(timeout);
+        self.scanner.set_timeout(timeout);
         self
     }
 
@@ -263,7 +293,7 @@ impl<'r> Scanner<'r> {
     /// When some pattern reaches the maximum number of patterns it won't
     /// produce more matches.
     pub fn max_matches_per_pattern(&mut self, n: usize) -> &mut Self {
-        self.ctx.get_mut().tracker.pattern_matches.max_matches_per_pattern(n);
+        self.scanner.max_matches_per_pattern(n);
         self
     }
 
@@ -278,7 +308,7 @@ impl<'r> Scanner<'r> {
     /// you won't get all occurrences of the pattern in the file, only the first
     /// one.
     pub fn fast_scan(&mut self, yes: bool) -> &mut Self {
-        self.ctx.get_mut().tracker.fast_scan = yes;
+        self.scanner.fast_scan(yes);
         self
     }
 
@@ -311,7 +341,7 @@ impl<'r> Scanner<'r> {
     where
         F: FnMut(String) + 'r,
     {
-        self.ctx.get_mut().console_log = Some(Box::new(callback));
+        self.scanner.console_log(callback);
         self
     }
 
@@ -326,7 +356,7 @@ impl<'r> Scanner<'r> {
         &self,
         n: usize,
     ) -> Vec<crate::scanner::ProfilingData<'_>> {
-        self.ctx.get().slowest_rules(n)
+        self.scanner.slowest_rules(n)
     }
 
     /// Clears all accumulated profiling data.
@@ -336,17 +366,16 @@ impl<'r> Scanner<'r> {
     /// the results reflect only the data gathered after this method is called.
     #[cfg(feature = "rules-profiling")]
     pub fn clear_profiling_data(&mut self) {
-        self.ctx.get_mut().clear_profiling_data()
+        self.scanner.clear_profiling_data()
     }
 }
 
 impl<'r> From<crate::scanner::Scanner<'r>> for Scanner<'r> {
-    fn from(scanner: crate::scanner::Scanner<'r>) -> Self {
-        Self {
-            ctx: scanner.ctx,
-            needs_reset: true,
-            snippets: Default::default(),
-        }
+    fn from(mut scanner: crate::scanner::Scanner<'r>) -> Self {
+        // `filesize` is undefined (-1) in block scanning mode, so reset it in
+        // case `scanner` was previously used for a non-block scan.
+        scanner.set_filesize(-1);
+        Self { scanner, needs_reset: true, snippets: Default::default() }
     }
 }
 
@@ -423,6 +452,107 @@ mod tests {
         let (data2, range2) = match2.data_with_context();
         assert_eq!(data2, b"olor ipsum sit ".as_slice());
         assert_eq!(range2, 5..10);
+    }
+
+    #[test]
+    fn block_scanner_context_of_nearby_matches() {
+        let rules = compile(
+            r#"
+            rule test { strings: $a = "ipsum" condition: $a }"#,
+        )
+        .unwrap();
+
+        let mut scanner = Scanner::new(&rules);
+
+        // The first two matches are adjacent so their contexts overlap and
+        // merge into one snippet; the third match's context is disjoint and
+        // stays in its own snippet without retaining the gap in between.
+        scanner
+            .match_context_size(5)
+            .scan(1000, b"Lorem ipsumipsum sit amet----dolor ipsum!")
+            .unwrap();
+
+        assert_eq!(scanner.snippets.len(), 2);
+        assert_eq!(
+            scanner.snippets.get(&1001).map(|s| s.as_slice()),
+            Some(b"orem ipsumipsum sit ".as_slice())
+        );
+        assert_eq!(
+            scanner.snippets.get(&1030).map(|s| s.as_slice()),
+            Some(b"olor ipsum!".as_slice())
+        );
+
+        let results = scanner.finish().unwrap();
+        let rule = results.matching_rules().next().unwrap();
+        let pattern = rule.patterns().next().unwrap();
+        let mut matches = pattern.matches();
+
+        let match1 = matches.next().unwrap();
+        assert_eq!(match1.range(), 1006..1011);
+        assert_eq!(
+            match1.data_with_context(),
+            (b"orem ipsumipsum".as_slice(), 5..10)
+        );
+
+        let match2 = matches.next().unwrap();
+        assert_eq!(match2.range(), 1011..1016);
+        assert_eq!(
+            match2.data_with_context(),
+            (b"ipsumipsum sit ".as_slice(), 5..10)
+        );
+
+        let match3 = matches.next().unwrap();
+        assert_eq!(match3.range(), 1035..1040);
+        assert_eq!(
+            match3.data_with_context(),
+            (b"olor ipsum!".as_slice(), 5..10)
+        );
+
+        assert!(matches.next().is_none());
+    }
+
+    #[test]
+    fn block_scanner_overlapping_matches() {
+        let rules = compile(
+            r#"
+            rule test {
+                strings:
+                    $a = { 4D 5A [0-] 50 45 00 00 }
+                condition:
+                    $a
+            }"#,
+        )
+        .unwrap();
+
+        // Every `MZ` starts a match that ends with the trailing `PE\0\0`.
+        let mut block = b"MZ".repeat(1000);
+        block.extend_from_slice(b"PE\0\0");
+
+        let mut scanner = Scanner::new(&rules);
+
+        scanner
+            .scan(0, b"MZ")
+            .unwrap()
+            .scan(5000, block.as_slice())
+            .unwrap()
+            .scan(10000, b"PE\0\0")
+            .unwrap();
+
+        // Overlapping matches within the block must share a single snippet.
+        assert_eq!(scanner.snippets.len(), 1);
+        assert_eq!(scanner.snippets.get(&5000), Some(&block));
+
+        let results = scanner.finish().unwrap();
+        let rule = results.matching_rules().next().unwrap();
+        let pattern = rule.patterns().next().unwrap();
+        let matches = pattern.matches();
+
+        assert_eq!(matches.len(), 1000);
+
+        for (i, match_) in matches.enumerate() {
+            assert_eq!(match_.range(), 5000 + i * 2..5000 + block.len());
+            assert_eq!(match_.data(), &block[i * 2..]);
+        }
     }
 
     #[test]
@@ -544,6 +674,59 @@ mod tests {
     }
 
     #[test]
+    fn block_scanner_reuse_after_timeout() {
+        let rules = compile(
+            r#"
+            rule test { strings: $a = /Lorem [a-z]{5}/ condition: $a }
+            rule slow {
+                strings:
+                    $a = "slow"
+                condition:
+                    for any i in (0..#a * 1000000000) : (
+                         uint8(i) == 0xCC
+                    )
+            }"#,
+        )
+        .unwrap();
+
+        let mut scanner = Scanner::new(&rules);
+        scanner.set_timeout(Duration::from_secs(1));
+        scanner.match_context_size(4);
+
+        // The first scan times out while evaluating conditions; its snippets
+        // must not leak into subsequent scans.
+        let err = scanner
+            .scan(0, b"AAAALorem ipsumBBBB slow")
+            .unwrap()
+            .finish()
+            .unwrap_err();
+
+        assert_eq!(err.to_string(), "timeout");
+
+        // The second scan matches at the same offset and with context; both
+        // `data()` and `data_with_context()` must return the second stream's
+        // bytes, not those from the timed-out scan.
+        let results =
+            scanner.scan(0, b"XXXXLorem dolorYYYY").unwrap().finish().unwrap();
+
+        assert_eq!(results.matching_rules().len(), 1);
+
+        let rule = results.matching_rules().next().unwrap();
+        let pattern = rule.patterns().next().unwrap();
+        let mut matches = pattern.matches();
+
+        let match_ = matches.next().unwrap();
+        assert_eq!(match_.range(), 4..15);
+        assert_eq!(match_.data(), b"Lorem dolor".as_slice());
+        assert_eq!(
+            match_.data_with_context(),
+            (b"XXXXLorem dolorYYYY".as_slice(), 4..15)
+        );
+
+        assert!(matches.next().is_none());
+    }
+
+    #[test]
     fn block_scanner_filesize() {
         let rules = compile(
             r#"
@@ -558,6 +741,88 @@ mod tests {
         let results = scanner.finish().unwrap();
 
         assert_eq!(results.matching_rules().len(), 1);
+
+        // Also undefined once blocks have actually been scanned, not only on
+        // an empty stream.
+        let mut scanner = Scanner::new(&rules);
+        let results = scanner
+            .scan(0, b"01")
+            .unwrap()
+            .scan(2, b"23")
+            .unwrap()
+            .finish()
+            .unwrap();
+
+        assert_eq!(results.matching_rules().len(), 1);
+
+        // Also undefined when converted from a regular scanner that previously
+        // scanned data (and therefore set `filesize`).
+        let mut regular = crate::Scanner::new(&rules);
+        assert_eq!(regular.scan(b"0123").unwrap().matching_rules().len(), 0);
+        let mut scanner = Scanner::from(regular);
+        let results = scanner.scan(0, b"01").unwrap().finish().unwrap();
+
+        assert_eq!(results.matching_rules().len(), 1);
+    }
+
+    #[test]
+    fn block_scanner_integer_functions() {
+        // `uint8` and friends read the scanned data, which is not available as
+        // a whole in block scanning mode, so they are undefined there and a
+        // rule that depends on them can't match. Undefinedness propagates, so
+        // negating the comparison does not bring the rule back.
+        let rules = compile(
+            r#"
+            rule eq { condition: uint8(0) == 0x4d }
+            rule is_defined { condition: defined uint8(0) }
+            rule negated { condition: not (uint8(0) == 0x4d) }
+            rule wider { condition: defined uint32be(0) }"#,
+        )
+        .unwrap();
+
+        // The normal scanner reaches a verdict on all four conditions, three
+        // of them true. That is what makes the block scanner's silence below
+        // meaningful rather than vacuous.
+        let mut scanner = crate::Scanner::new(&rules);
+        let results = scanner.scan(b"MZ\x90\x00").unwrap();
+
+        assert_eq!(results.matching_rules().len(), 3);
+
+        let mut scanner = Scanner::new(&rules);
+        let results =
+            scanner.scan(0, b"MZ\x90\x00").unwrap().finish().unwrap();
+
+        assert_eq!(results.matching_rules().len(), 0);
+    }
+
+    #[test]
+    fn block_scanner_finish_without_blocks() {
+        let rules = compile(
+            r#"
+            rule found { strings: $a = "foo" condition: $a }
+            rule not_found { strings: $a = "foo" condition: not $a }"#,
+        )
+        .unwrap();
+
+        let mut scanner = Scanner::new(&rules);
+
+        // Calling `finish` without scanning any block behaves like empty data.
+        let results = scanner.finish().unwrap();
+
+        assert_eq!(results.matching_rules().len(), 1);
+        assert_eq!(
+            results.matching_rules().next().unwrap().identifier(),
+            "not_found"
+        );
+
+        // Subsequent scans on the same scanner still search patterns normally.
+        let results = scanner.scan(0, b"foo").unwrap().finish().unwrap();
+
+        assert_eq!(results.matching_rules().len(), 1);
+        assert_eq!(
+            results.matching_rules().next().unwrap().identifier(),
+            "found"
+        );
     }
 
     #[test]
@@ -635,5 +900,68 @@ mod tests {
             (b" aaaBBBBBB s".as_slice(), 1..10)
         );
         assert!(matches.next().is_none());
+    }
+
+    #[cfg(feature = "hash-module")]
+    #[test]
+    fn block_scanner_memoized_module_functions() {
+        let rules = compile(
+            r#"
+            import "hash"
+            rule test {
+                condition:
+                    hash.md5(0, 4) == "098890dde069e9abad63f19a0d9e1f32"
+            }"#,
+        )
+        .unwrap();
+
+        // Start a block scan before an interleaved standard scan on the same
+        // thread populates `hash.md5`'s cache with the MD5 of "AAAA".
+        let mut block_scanner = Scanner::new(&rules);
+        block_scanner.scan(0, b"BBBB").unwrap();
+
+        let mut scanner = crate::Scanner::new(&rules);
+        let results = scanner.scan(b"AAAA").unwrap();
+        assert_eq!(results.matching_rules().len(), 1);
+
+        // In block scanning mode `hash.md5` is undefined and must not observe
+        // the hash memoized by the other scan.
+        let results = block_scanner.finish().unwrap();
+        assert_eq!(results.matching_rules().len(), 0);
+    }
+
+    #[cfg(feature = "cuckoo-module")]
+    #[test]
+    fn block_scanner_cuckoo_report() {
+        let rules = compile(
+            r#"
+            import "cuckoo"
+            rule test {
+                condition:
+                    cuckoo.network.dns_lookup(/example/) > 0
+            }"#,
+        )
+        .unwrap();
+
+        let report =
+            br#"{"network": {"domains": [{"domain": "example.com"}]}}"#;
+
+        let mut block_scanner = Scanner::new(&rules);
+        block_scanner.scan(0, b"").unwrap();
+
+        let mut scanner = crate::Scanner::new(&rules);
+        let results = scanner
+            .scan_with_options(
+                b"",
+                crate::ScanOptions::default()
+                    .set_module_metadata("cuckoo", report),
+            )
+            .unwrap();
+        assert_eq!(results.matching_rules().len(), 1);
+
+        // The Cuckoo report parsed for the standard scan must not leak into
+        // the block scan.
+        let results = block_scanner.finish().unwrap();
+        assert_eq!(results.matching_rules().len(), 0);
     }
 }

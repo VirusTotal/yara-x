@@ -1,3 +1,5 @@
+use std::any::{Any, TypeId};
+
 use protobuf::MessageDyn;
 use protobuf::reflect::MessageDescriptor;
 use rustc_hash::FxHashMap;
@@ -37,6 +39,45 @@ pub enum ModuleError {
     },
 }
 
+/// Per-scan state owned by the scanner for module-private data such as
+/// memoized function results and parsed module metadata.
+///
+/// Each module defines its own state type `T`, initialized with `T::default()`
+/// on first access. The scanner clears [`ModuleState`] at the start of every
+/// scan so cached data never leaks across files or scanners, even when a
+/// module's `main` function is skipped (e.g. `Scanner::set_module_output` or
+/// `blocks::Scanner`).
+///
+/// State types require `Send + Sync` so the public [`ModuleContext`] retains
+/// those auto traits.
+#[derive(Default)]
+pub(crate) struct ModuleState(FxHashMap<TypeId, Box<dyn Any + Send + Sync>>);
+
+impl ModuleState {
+    /// Returns the state of type `T`, creating it with `T::default()` if absent.
+    #[allow(dead_code)]
+    pub(crate) fn get_mut<T>(&mut self) -> &mut T
+    where
+        T: Default + Send + Sync + 'static,
+    {
+        self.0
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::<T>::default())
+            .downcast_mut()
+            .unwrap()
+    }
+
+    /// Returns `true` if no module has stored state in this map.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Discards the state of all modules.
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// Context passed to the main function of YARA modules.
 #[derive(Default)]
 pub struct ModuleContext<'a> {
@@ -49,6 +90,7 @@ pub struct ModuleContext<'a> {
     pub(crate) olecf_cache: Option<utils::olecf::CachedOlecf<'a>>,
     #[cfg(any(feature = "zip-module", feature = "vba-module"))]
     pub(crate) zip_cache: Option<utils::zip::CachedZip<'a>>,
+    pub(crate) module_state: ModuleState,
 }
 
 impl<'a> ModuleContext<'a> {
@@ -65,6 +107,19 @@ impl<'a> ModuleContext<'a> {
     /// name, if any.
     pub fn get_module_metadata(&self, module_name: &str) -> Option<&[u8]> {
         self.module_metadata.get(module_name).copied()
+    }
+
+    /// Returns the state of type `T` for the current scan.
+    ///
+    /// Data stored here by a module's `main` function is transferred to
+    /// `ScanContext` and read by exported module functions via
+    /// `ScanContext::module_state`.
+    #[allow(dead_code)]
+    pub(crate) fn module_state<T>(&mut self) -> &mut T
+    where
+        T: Default + Send + Sync + 'static,
+    {
+        self.module_state.get_mut()
     }
 }
 
@@ -192,6 +247,17 @@ pub(crate) fn module_by_name(
     name: &str,
 ) -> Option<&'static dyn RegisteredModule> {
     registered_modules().find(|m| m.name() == name)
+}
+
+/// Returns the description declared in `yara.module_options` for `module`, if
+/// any.
+fn module_description(module: &dyn RegisteredModule) -> Option<String> {
+    let descriptor = module.root_descriptor();
+    let file_descriptor = descriptor.file_descriptor();
+    protos::yara::exts::module_options
+        .get(&file_descriptor.proto().options)
+        .and_then(|opts| opts.description)
+        .filter(|desc| !desc.trim().is_empty())
 }
 
 pub mod mods {
@@ -415,8 +481,12 @@ pub mod mods {
     /// Returns the definition of the module with the given name.
     pub fn module_definition(name: &str) -> Option<reflect::Struct> {
         use std::rc::Rc;
-        super::module_by_name(name)
-            .map(|m| reflect::Struct::new(Rc::<crate::types::Struct>::from(m)))
+        super::module_by_name(name).map(|m| {
+            reflect::Struct::with_doc(
+                Rc::<crate::types::Struct>::from(m),
+                super::module_description(m),
+            )
+        })
     }
 
     /// Everything needed to implement your own YARA-X modules.
@@ -461,20 +531,41 @@ pub mod mods {
     #[doc(hidden)]
     pub mod reflect {
         use std::borrow::Cow;
+        use std::fmt;
         use std::rc::Rc;
 
         use crate::types;
-        use crate::types::{Map, TypeValue};
+        use crate::types::{Map, TypeValue, Value};
 
         /// Describes a structure or module.
         #[derive(Clone, Debug, PartialEq)]
         pub struct Struct {
             inner: Rc<types::Struct>,
+            doc: Option<String>,
         }
 
         impl Struct {
             pub(super) fn new(inner: Rc<types::Struct>) -> Self {
-                Self { inner }
+                Self { inner, doc: None }
+            }
+
+            pub(super) fn with_doc(
+                inner: Rc<types::Struct>,
+                doc: Option<String>,
+            ) -> Self {
+                Self { inner, doc }
+            }
+
+            /// Returns the documentation for this structure or module, if
+            /// available.
+            pub fn doc(&self) -> Option<&str> {
+                self.doc.as_deref()
+            }
+
+            /// Returns the fully-qualified type name of this structure, if it
+            /// has one.
+            pub fn type_name(&self) -> Option<&str> {
+                self.inner.protobuf_type_name()
             }
 
             /// Returns true if this structure represents an enum.
@@ -483,8 +574,6 @@ pub mod mods {
             }
 
             /// Returns an iterator over the fields defined in the structure.
-            ///
-            /// The fields are sorted by name.
             pub fn fields(&self) -> impl Iterator<Item = Field<'_>> + '_ {
                 self.inner
                     .fields()
@@ -507,10 +596,15 @@ pub mod mods {
                     Vec::with_capacity(func.signatures().len());
 
                 for signature in func.signatures() {
+                    // For methods, the first argument in `signature.args` is
+                    // the implicit receiver object handle, which callers do
+                    // not pass explicitly.
+                    let skip = usize::from(signature.method_of().is_some());
                     signatures.push(FuncSignature {
                         args: signature
                             .args
                             .iter()
+                            .skip(skip)
                             .map(|(name, ty)| (name.clone(), Type::from(ty)))
                             .collect(),
                         ret: Type::from(&signature.result),
@@ -584,10 +678,162 @@ pub mod mods {
                 self.struct_field.type_value().is_const()
             }
 
+            /// Returns the compile-time value of the field, if it is a
+            /// constant.
+            pub fn const_value(&self) -> Option<ConstValue> {
+                match self.struct_field.type_value() {
+                    TypeValue::Bool { value: Value::Const(v) } => {
+                        Some(ConstValue::Bool(*v))
+                    }
+                    TypeValue::Float { value: Value::Const(v) } => {
+                        Some(ConstValue::Float(*v))
+                    }
+                    TypeValue::Int8(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Int16(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Int32(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Int64(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint8(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint16(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint32(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::Uint64(Value::Const(v)) => {
+                        Some(ConstValue::Integer(i128::from(*v)))
+                    }
+                    TypeValue::String { value: Value::Const(v), .. } => {
+                        Some(ConstValue::String(
+                            String::from_utf8_lossy(v.as_slice()).into_owned(),
+                        ))
+                    }
+                    _ => None,
+                }
+            }
+
             /// Returns the documentation for the current field.
             pub fn doc(&self) -> Option<&str> {
                 self.meta.doc
             }
+
+            /// Returns the deprecation notice for the current field, if it is
+            /// deprecated.
+            pub fn deprecation_notice(&self) -> Option<DeprecationNotice<'_>> {
+                self.meta.deprecation_notice.as_ref().map(|notice| {
+                    DeprecationNotice {
+                        text: notice.text.as_str(),
+                        help: notice.help.as_deref(),
+                        replacement: notice.replacement.as_deref(),
+                    }
+                })
+            }
+
+            /// Returns the enumeration of bitmask flags accepted by this field,
+            /// if it is a flags field.
+            pub fn flags(&self) -> Option<Enum<'_>> {
+                self.meta.flags.as_ref().map(|inner| Enum { inner })
+            }
+
+            /// Returns the enumeration definition for this field if its type
+            /// (or element/value type for arrays and maps) is an enum.
+            pub fn enum_type(&self) -> Option<Enum<'_>> {
+                self.meta.enum_type.as_ref().map(|inner| Enum { inner })
+            }
+        }
+
+        /// Describes an enumeration of named integer constants referenced by a
+        /// field (either directly as an enum-typed field or as bitmask flags).
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Enum<'a> {
+            inner: &'a types::EnumInfo,
+        }
+
+        impl<'a> Enum<'a> {
+            /// Returns the short name of this enumeration (for example,
+            /// `Characteristics` or `DriveType`).
+            pub fn name(&self) -> &'a str {
+                self.inner.name.as_str()
+            }
+
+            /// Returns the fully-qualified name of this enumeration.
+            pub fn type_name(&self) -> &'a str {
+                self.inner.full_name.as_str()
+            }
+
+            /// Returns true if the constants are exported inline in their
+            /// enclosing scope (for example, `pe.DLL`) rather than grouped
+            /// under a named enum (for example, `lnk.DriveType.CDROM`).
+            pub fn is_inline(&self) -> bool {
+                self.inner.is_inline
+            }
+
+            /// Returns the dot-separated path under the module root where the
+            /// constants live, or `None` if they are exported directly on the
+            /// module root.
+            pub fn scope(&self) -> Option<&'a str> {
+                if self.inner.path.is_empty() {
+                    None
+                } else {
+                    Some(self.inner.path.as_str())
+                }
+            }
+
+            /// Returns an iterator over the `(name, value)` pairs of all items
+            /// in this enumeration.
+            pub fn values(
+                &self,
+            ) -> impl ExactSizeIterator<Item = (&'a str, i64)> + 'a
+            {
+                self.inner
+                    .values
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), *value))
+            }
+        }
+
+        /// The compile-time value of a constant field.
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum ConstValue {
+            /// An integer constant.
+            Integer(i128),
+            /// A floating-point constant.
+            Float(f64),
+            /// A boolean constant.
+            Bool(bool),
+            /// A string constant.
+            String(String),
+        }
+
+        impl fmt::Display for ConstValue {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    ConstValue::Integer(v) => write!(f, "{v}"),
+                    ConstValue::Float(v) => write!(f, "{v}"),
+                    ConstValue::Bool(v) => write!(f, "{v}"),
+                    ConstValue::String(v) => write!(f, "{v:?}"),
+                }
+            }
+        }
+
+        /// Deprecation notice attached to a module field.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct DeprecationNotice<'a> {
+            /// Primary deprecation message.
+            pub text: &'a str,
+            /// Optional help text explaining how to migrate.
+            pub help: Option<&'a str>,
+            /// Optional replacement field or expression.
+            pub replacement: Option<&'a str>,
         }
 
         /// The type of field, function argument or return value.

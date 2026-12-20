@@ -153,8 +153,6 @@ pub fn exec_fix_encoding(
         },
         // Finalization
         |_, _| {},
-        // Walk done
-        |_| {},
         // Error handling
         |err, output| {
             let _ = output.send(Message::Error(format!(

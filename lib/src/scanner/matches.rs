@@ -159,48 +159,60 @@ impl MatchList {
         self.matches.get(i)
     }
 
+    /// Returns `true` if at least one match starts within the given range.
+    pub fn has_match_in_range(&self, range: RangeInclusive<i64>) -> bool {
+        let start = *range.start();
+        let end = *range.end();
+
+        // If the end of the range is negative or the range is empty, there
+        // can't be any matches in that range.
+        if end.is_negative() || start > end {
+            return false;
+        }
+
+        // If start is negative, make it 0. No match can exist in (-X, 0).
+        // If start exceeds usize::MAX, no match offset can be >= start.
+        let Ok(start) = usize::try_from(start.max(0)) else {
+            return false;
+        };
+        let end: usize = end.try_into().unwrap_or(usize::MAX);
+
+        let index = match self.search(start) {
+            Ok(index) | Err(index) => index,
+        };
+
+        self.matches.get(index).is_some_and(|m| m.range.start <= end)
+    }
+
     /// Returns the number of matches that start within the given range.
     pub fn matches_in_range(&self, range: RangeInclusive<i64>) -> i64 {
         let start = *range.start();
         let end = *range.end();
 
-        // If the end of the range is negative there can't be any matches in
-        // that range.
-        if end.is_negative() {
+        // If the end of the range is negative or the range is empty, there
+        // can't be any matches in that range.
+        if end.is_negative() || start > end {
             return 0;
         }
 
-        // If start is negative, make it 0. No match can exist in the range
-        // (-X,0).
-        let start = start.max(0);
-
-        // Convert to usize, saturating to `usize::MAX` if the value is
-        // larger.
-        let start: usize = start.try_into().unwrap_or(usize::MAX);
+        // If start is negative, make it 0. No match can exist in (-X, 0).
+        // If start exceeds usize::MAX, no match offset can be >= start.
+        let Ok(start) = usize::try_from(start.max(0)) else {
+            return 0;
+        };
         let end: usize = end.try_into().unwrap_or(usize::MAX);
 
         // Find the index of the match that starts at `start`, or the index
         // where it should be. Any match starting at some offset >= `start`,
         // must be located at `index` or higher in the matches array.
-        // Notice that the fact that two matches can't have the same starting
-        // offset is very helpful in this case. Because of this, we don't need
-        // to take into account matches at `index-1`, `index-2`, etc. Otherwise,
-        // we would like to take into account matches at those indexes because
-        // the `search` function does not guarantee that it returns the *first*
-        // match with a given offset, but *any* match with that offset.
-        match self.search(start) {
-            Ok(index) | Err(index) => {
-                let mut count = 0;
-                for m in &self.matches.as_slice()[index..] {
-                    if (start..=end).contains(&m.range.start) {
-                        count += 1;
-                    } else {
-                        break;
-                    }
-                }
-                count
-            }
-        }
+        // Because matches are strictly sorted by `range.start` with no
+        // duplicates, `partition_point` finds the upper bound in O(log N).
+        let start_idx = match self.search(start) {
+            Ok(index) | Err(index) => index,
+        };
+
+        self.matches[start_idx..].partition_point(|m| m.range.start <= end)
+            as i64
     }
 
     #[inline]
@@ -460,11 +472,6 @@ impl PatternMatches {
         self.matches.get(&pattern_id)
     }
 
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.matches.is_empty()
-    }
-
     /// Clears the matches for all patterns.
     ///
     /// To optimize performance, the memory allocated for storing matches
@@ -539,6 +546,7 @@ mod test {
         AddResult, Match, MatchList, PatternMatches,
     };
     use std::ops::Range;
+    use std::ops::RangeInclusive;
 
     #[test]
     fn match_list() {
@@ -555,6 +563,47 @@ mod test {
             ml.iter().map(|m| m.range.clone()).collect::<Vec<Range<usize>>>(),
             vec![(1..15), (2..10), (3..10), (4..10), (5..10)]
         )
+    }
+
+    #[test]
+    fn match_list_range_queries() {
+        let mut ml = MatchList::with_capacity(8);
+
+        // Empty list.
+        assert!(!ml.has_match_in_range(0..=100));
+        assert_eq!(ml.matches_in_range(0..=100), 0);
+
+        for offset in [10, 20, 30, 40] {
+            ml.add(Match::new(offset..offset + 4), false);
+        }
+
+        // Negative and reversed ranges.
+        assert!(!ml.has_match_in_range(-10..=-1));
+        assert_eq!(ml.matches_in_range(-10..=-1), 0);
+        assert!(!ml.has_match_in_range(RangeInclusive::new(30, 10)));
+        assert_eq!(ml.matches_in_range(RangeInclusive::new(30, 10)), 0);
+
+        // Negative start clamping to 0.
+        assert!(ml.has_match_in_range(-5..=10));
+        assert_eq!(ml.matches_in_range(-5..=10), 1);
+
+        // Gaps between matches and past end.
+        assert!(!ml.has_match_in_range(0..=9));
+        assert_eq!(ml.matches_in_range(0..=9), 0);
+        assert!(!ml.has_match_in_range(11..=19));
+        assert_eq!(ml.matches_in_range(11..=19), 0);
+        assert!(!ml.has_match_in_range(41..=100));
+        assert_eq!(ml.matches_in_range(41..=100), 0);
+
+        // Inclusive boundaries and sub-ranges.
+        assert!(ml.has_match_in_range(10..=10));
+        assert_eq!(ml.matches_in_range(10..=10), 1);
+        assert!(ml.has_match_in_range(15..=35));
+        assert_eq!(ml.matches_in_range(15..=35), 2);
+        assert!(ml.has_match_in_range(10..=40));
+        assert_eq!(ml.matches_in_range(10..=40), 4);
+        assert!(ml.has_match_in_range(0..=i64::MAX));
+        assert_eq!(ml.matches_in_range(0..=i64::MAX), 4);
     }
 
     #[test]

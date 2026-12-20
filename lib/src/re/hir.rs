@@ -56,6 +56,24 @@ impl ChainedPatternGap {
             }
         }
     }
+
+    /// Returns the gap that corresponds to this one in the wide version of
+    /// the pattern.
+    ///
+    /// Gaps are expressed in characters, but the distance between two chained
+    /// sub-patterns is measured in bytes. In wide patterns each character
+    /// takes two bytes.
+    pub fn make_wide(&self) -> Self {
+        match self {
+            ChainedPatternGap::Bounded(range) => ChainedPatternGap::Bounded(
+                range.start().saturating_mul(2)
+                    ..=range.end().saturating_mul(2),
+            ),
+            ChainedPatternGap::Unbounded(range) => {
+                ChainedPatternGap::Unbounded(range.start.saturating_mul(2)..)
+            }
+        }
+    }
 }
 
 /// A patterns that is chained to another one.
@@ -434,6 +452,60 @@ impl Hir {
             HirKind::Literal(literal) => Some(literal.0.as_bytes()),
             _ => None,
         }
+    }
+
+    /// If the HIR represents a regular expression that can be reduced to an
+    /// ASCII case-insensitive literal (e.g., `/foobar/i` or `/(?i:foo123)/`),
+    /// returns the lowercased literal bytes.
+    ///
+    /// Returns `None` if any literal byte is an ASCII letter (which must be
+    /// matched case-sensitively, e.g., `/(?-i:A)B/i`) or non-ASCII (since
+    /// `icontains` applies Unicode case-folding while non-Unicode regexps
+    /// match non-ASCII bytes literally).
+    pub fn as_case_insensitive_literal_bytes(&self) -> Option<Vec<u8>> {
+        fn ascii_case_pair(class: &ClassBytes) -> Option<u8> {
+            let [r1, r2] = class.ranges() else { return None };
+            if r1.start() == r1.end()
+                && r2.start() == r2.end()
+                && r1.start().is_ascii_uppercase()
+                && r2.start() == r1.start().to_ascii_lowercase()
+            {
+                Some(r2.start())
+            } else {
+                None
+            }
+        }
+
+        let parts = match self.inner.kind() {
+            HirKind::Class(Class::Bytes(class)) => {
+                return ascii_case_pair(class).map(|b| vec![b]);
+            }
+            HirKind::Concat(parts) => parts.as_slice(),
+            _ => return None,
+        };
+
+        let mut bytes = Vec::new();
+        let mut has_case_pair = false;
+
+        for part in parts {
+            match part.kind() {
+                HirKind::Class(Class::Bytes(class)) => {
+                    bytes.push(ascii_case_pair(class)?);
+                    has_case_pair = true;
+                }
+                HirKind::Literal(lit)
+                    if lit
+                        .0
+                        .iter()
+                        .all(|b| b.is_ascii() && !b.is_ascii_alphabetic()) =>
+                {
+                    bytes.extend_from_slice(&lit.0);
+                }
+                _ => return None,
+            }
+        }
+
+        has_case_pair.then_some(bytes)
     }
 }
 

@@ -6,7 +6,8 @@ package dex;
 option (yara.module_options) = {
     name : "dex",
     root_message: "dex.Dex",
-    cargo_feature: "dex-module"
+    cargo_feature: "dex-module",
+    description: "Parses Dalvik Executable (DEX) files and exposes their headers, classes, methods, and strings."
 };
 
 message Dex {

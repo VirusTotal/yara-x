@@ -139,7 +139,8 @@ fn ir() {
 fn replace_child() {
     use super::{
         FieldAccess, ForIn, ForOf, ForVars, FuncCall, Iterable, Lookup,
-        MatchAnchor, OfExprTuple, OfPatternSet, Quantifier, Range, With,
+        MatchAnchor, OfAnchor, OfExprTuple, OfPatternSet, Quantifier, Range,
+        With,
     };
     use crate::compiler::context::Var;
     use crate::compiler::{ExprId, LiteralSetId, PatternIdx, RegExpSetId};
@@ -449,7 +450,7 @@ fn replace_child() {
         quantifier: Quantifier::Percentage(c1),
         items: vec![],
         for_vars: make_for_vars(),
-        anchor: MatchAnchor::At(c2),
+        anchor: OfAnchor::At { offset: c2, var: None },
     }));
     expr.replace_child(c1, repl);
     assert!(matches!(
@@ -459,7 +460,7 @@ fn replace_child() {
     ));
     expr.replace_child(c2, repl);
     assert!(
-        matches!(&expr, Expr::OfPatternSet(of) if matches!(of.anchor, MatchAnchor::At(a) if a == repl))
+        matches!(&expr, Expr::OfPatternSet(of) if matches!(of.anchor, OfAnchor::At { offset, .. } if offset == repl))
     );
 
     // ForOf

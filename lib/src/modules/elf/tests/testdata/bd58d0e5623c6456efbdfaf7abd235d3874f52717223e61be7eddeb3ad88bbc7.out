@@ -1,0 +1,146 @@
+type: ET_DYN
+machine: EM_X86_64
+osabi: OSABI_NONE
+sh_offset: 0
+sh_entry_size: 64
+ph_offset: 64
+ph_entry_size: 56
+number_of_sections: 0
+number_of_segments: 15
+symtab_entries: 0
+dynsym_entries: 0
+dynamic_section_entries: 6
+segments:
+  - type: PT_LOAD
+    flags: 0x4  # PF_R
+    offset: 1280
+    virtual_address: 5120
+    physical_address: 5120
+    file_size: 256
+    memory_size: 256
+    alignment: 4096
+  - type: PT_LOAD
+    flags: 0x4  # PF_R
+    offset: 0
+    virtual_address: 4096
+    physical_address: 4096
+    file_size: 1280
+    memory_size: 1280
+    alignment: 4096
+  - type: PT_LOAD
+    flags: 0x4  # PF_R
+    offset: 1152
+    virtual_address: 9344
+    physical_address: 9344
+    file_size: 16
+    memory_size: 16
+    alignment: 4096
+  - type: PT_LOAD
+    flags: 0x6  # PF_W | PF_R
+    offset: 0
+    virtual_address: 12288
+    physical_address: 12288
+    file_size: 1280
+    memory_size: 1280
+    alignment: 4096
+  - type: PT_LOAD
+    flags: 0x6  # PF_W | PF_R
+    offset: 1024
+    virtual_address: 13312
+    physical_address: 13312
+    file_size: 32
+    memory_size: 512
+    alignment: 4096
+  - type: PT_LOAD
+    flags: 0x4  # PF_R
+    offset: 0
+    virtual_address: 16384
+    physical_address: 16384
+    file_size: 9216
+    memory_size: 9216
+    alignment: 4096
+  - type: PT_LOAD
+    flags: 0x4  # PF_R
+    offset: 0
+    virtual_address: 20480
+    physical_address: 20480
+    file_size: 256
+    memory_size: 256
+    alignment: 4096
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 1024
+    virtual_address: 5120
+    physical_address: 5120
+    file_size: 8193
+    memory_size: 32
+    alignment: 8
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 0
+    virtual_address: 5152
+    physical_address: 5152
+    file_size: 0
+    memory_size: 0
+    alignment: 8
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 9216
+    virtual_address: 5184
+    physical_address: 5184
+    file_size: -1
+    memory_size: 32
+    alignment: 8
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 0
+    virtual_address: 9312
+    physical_address: 9312
+    file_size: 0
+    memory_size: 0
+    alignment: 8
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 0
+    virtual_address: 25344
+    physical_address: 25344
+    file_size: 0
+    memory_size: 0
+    alignment: 8
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 1152
+    virtual_address: 36864
+    physical_address: 36864
+    file_size: -1
+    memory_size: 32
+    alignment: 8
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 1024
+    virtual_address: 40960
+    physical_address: 40960
+    file_size: 0
+    memory_size: 0
+    alignment: 8
+  - type: PT_DYNAMIC
+    flags: 0x6  # PF_W | PF_R
+    offset: 1024
+    virtual_address: 13408
+    physical_address: 13408
+    file_size: 0
+    memory_size: 0
+    alignment: 8
+dynamic:
+  - type: DT_NEEDED
+    val: 1
+  - type: DT_RUNPATH
+    val: 2
+  - type: DT_RPATH
+    val: 3
+  - type: DT_SONAME
+    val: 4
+  - type: DT_INIT
+    val: 5
+  - type: DT_FINI
+    val: 6

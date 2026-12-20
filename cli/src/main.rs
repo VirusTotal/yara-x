@@ -27,6 +27,7 @@ const APP_HELP_TEMPLATE: &str = r#"YARA-X {version}, the pattern matching swiss 
 "#;
 
 const EXIT_ERROR: i32 = 1;
+const EXIT_TIMEOUT: i32 = 124;
 const CONFIG_FILE: &str = ".yara-x.toml";
 
 fn main() -> anyhow::Result<()> {
@@ -87,6 +88,7 @@ fn main() -> anyhow::Result<()> {
         Some(("fmt", args)) => commands::exec_fmt(args, &config),
         Some(("scan", args)) => commands::exec_scan(args, &config),
         Some(("dump", args)) => commands::exec_dump(args),
+        Some(("modules", args)) => commands::exec_modules(args),
         Some(("compile", args)) => commands::exec_compile(args, &config),
         Some(("completion", args)) => commands::exec_completion(args),
         Some(("deps", args)) => commands::exec_deps(args),

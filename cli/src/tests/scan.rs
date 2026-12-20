@@ -4,7 +4,6 @@ use assert_cmd::{Command, cargo_bin};
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use predicates::prelude::*;
-use serde_json;
 
 #[test]
 fn always_true() {
@@ -665,6 +664,131 @@ fn format_ndjson_omits_non_matching_files() {
         .stdout("");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn format_ndjson_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let matching_file = temp_dir.child(OsStr::from_bytes(b"foo_\xff.file"));
+    let non_matching_file =
+        temp_dir.child(OsStr::from_bytes(b"bar_\xff.file"));
+
+    matching_file.write_str("foo").unwrap();
+    non_matching_file.write_str("bar").unwrap();
+
+    // File names that are not valid UTF-8 must not abort the scan; invalid
+    // byte sequences are replaced with U+FFFD in the output.
+    let expected_path = matching_file.path().to_string_lossy();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=ndjson")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(format!(
+            "{{\"path\":{},\"rules\":[{{\"identifier\":\"foo\"}}]}}\n",
+            serde_json::to_string(expected_path.as_ref()).unwrap()
+        ));
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=ndjson")
+        .arg("--count")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .stdout(format!(
+            "{{\"path\":{},\"count\":1}}\n",
+            serde_json::to_string(expected_path.as_ref()).unwrap()
+        ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn format_json_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let file_fe = temp_dir.child(OsStr::from_bytes(b"odd_\xfe.file"));
+    let file_ff = temp_dir.child(OsStr::from_bytes(b"odd_\xff.file"));
+
+    file_fe.write_str("foo").unwrap();
+    file_ff.write_str("foo").unwrap();
+
+    let expected_path = dunce::canonicalize(file_fe.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    // Matches must report the lossy path instead of "".
+    let output = Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=json")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let matches = json["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert!(matches.iter().all(|m| m["file"] == expected_path));
+
+    // With --count, distinct files whose lossy names collide must not be
+    // merged into a single entry.
+    let output = Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--output-format=json")
+        .arg("--count")
+        .arg("src/tests/testdata/foo.yar")
+        .arg(temp_dir.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let counts: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let entries = counts.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries.iter().all(|e| e["path"] == expected_path && e["count"] == 1)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rules_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = TempDir::new().unwrap();
+
+    temp_dir
+        .child(OsStr::from_bytes(b"foo_\xff.yar"))
+        .write_str("rule foo { strings: $foo = \"foo\" condition: $foo }")
+        .unwrap();
+
+    // Rule files with names that are not valid UTF-8 must be compiled
+    // without panicking.
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg(temp_dir.path())
+        .arg("src/tests/testdata/dummy.file")
+        .assert()
+        .success()
+        .stdout("foo src/tests/testdata/dummy.file\n");
+}
+
 #[test]
 fn count_omits_non_matching_files() {
     let temp_dir = TempDir::new().unwrap();
@@ -692,6 +816,131 @@ fn count_omits_non_matching_files() {
         .assert()
         .success()
         .stdout("");
+}
+
+// When the timeout expires all worker threads exit, and the walker thread
+// must stop instead of blocking forever trying to enqueue more paths into a
+// full bounded channel. The file count must exceed the thread count plus the
+// bounded channel capacity (128).
+#[test]
+fn timeout_with_pending_files() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let scan_dir = temp_dir.child("files");
+
+    rules_file
+        .write_str(
+            r#"rule slow {
+                condition:
+                    for all i in (0..9223372036854775806) : (i >= 0)
+            }"#,
+        )
+        .unwrap();
+
+    for i in 0..200 {
+        scan_dir.child(format!("{i}.file")).write_str("foo").unwrap();
+    }
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--timeout=1")
+        .arg("--threads=2")
+        .arg(rules_file.path())
+        .arg(scan_dir.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .code(124)
+        .stderr(
+            predicate::str::contains("timeout").and(
+                predicate::str::contains("sending on a disconnected channel")
+                    .not(),
+            ),
+        );
+}
+
+#[test]
+fn timeout_single_file() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let target_file = temp_dir.child("target.file");
+
+    rules_file
+        .write_str(
+            r#"rule slow {
+                condition:
+                    for all i in (0..9223372036854775806) : (i >= 0)
+            }"#,
+        )
+        .unwrap();
+
+    target_file.write_str("foo").unwrap();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--timeout=1")
+        .arg(rules_file.path())
+        .arg(target_file.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .code(124)
+        .stderr(predicate::str::contains("timeout"));
+}
+
+// When one worker thread hits the timeout while other workers are still
+// scanning files that match rules or emit console logs, the output channel
+// must stay open until all workers finish so they don't panic on send().
+#[test]
+fn timeout_with_concurrent_matches() {
+    let temp_dir = TempDir::new().unwrap();
+    let rules_file = temp_dir.child("rules.yar");
+    let slow_file = temp_dir.child("slow.file");
+    let match_file = temp_dir.child("match.file");
+    let scan_list = temp_dir.child("list.txt");
+
+    rules_file
+        .write_str(
+            r#"
+            import "console"
+            rule slow {
+                strings:
+                    $s = "slow"
+                condition:
+                    $s and for all i in (0..9223372036854775806) : (i >= 0)
+            }
+            rule fast_match {
+                strings:
+                    $m = "match"
+                condition:
+                    $m and console.log("hit")
+            }
+            "#,
+        )
+        .unwrap();
+
+    slow_file.write_str("slow").unwrap();
+    match_file.write_str("match").unwrap();
+
+    let mut list = format!("{}\n", slow_file.path().display());
+    for _ in 0..10000 {
+        list.push_str(&format!("{}\n", match_file.path().display()));
+    }
+    scan_list.write_str(&list).unwrap();
+
+    Command::new(cargo_bin!("yr"))
+        .arg("scan")
+        .arg("--scan-list")
+        .arg("--timeout=1")
+        .arg("--threads=4")
+        .arg(rules_file.path())
+        .arg(scan_list.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .code(124)
+        .stdout(predicate::str::contains("fast_match"))
+        .stderr(
+            predicate::str::contains("timeout")
+                .and(predicate::str::contains("panicked").not()),
+        );
 }
 
 // Regression test for https://github.com/VirusTotal/yara-x/issues/785.

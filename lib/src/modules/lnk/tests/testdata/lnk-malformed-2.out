@@ -3,7 +3,7 @@ creation_time: 1731024484
 access_time: 1731024484
 write_time: 1731024484
 file_size: 16
-file_attributes: 32
+file_attributes: 0x20  # FILE_ATTRIBUTE_ARCHIVE
 icon_location: "C:\\Windows\\System32\\shell32.dll"
 icon_index: 1
 show_command: MIN_NO_ACTIVE

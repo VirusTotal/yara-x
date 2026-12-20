@@ -1,5 +1,3 @@
-use std::cell::RefCell;
-
 use md5::Md5;
 use rustc_hash::FxHashMap;
 use sha1::Sha1;
@@ -11,31 +9,18 @@ use crate::modules::protos::hash::*;
 #[cfg(test)]
 mod tests;
 
-thread_local!(
-    static SHA256_CACHE: RefCell<FxHashMap<(i64, i64), String>> =
-        RefCell::new(FxHashMap::default());
-
-    static SHA1_CACHE: RefCell<FxHashMap<(i64, i64), String>> =
-        RefCell::new(FxHashMap::default());
-
-    static MD5_CACHE: RefCell<FxHashMap<(i64, i64), String>> =
-        RefCell::new(FxHashMap::default());
-
-    static CRC32_CACHE: RefCell<FxHashMap<(i64, i64), i64>> =
-        RefCell::new(FxHashMap::default());
-
-    static CHECKSUM32_CACHE: RefCell<FxHashMap<(i64, i64), i64>> =
-        RefCell::new(FxHashMap::default());
-);
+/// Results memoized by the module's functions for the current scan. Keys are
+/// `(offset, size)` of the hashed slice in the scanned data.
+#[derive(Default)]
+struct Cache {
+    sha256: FxHashMap<(i64, i64), String>,
+    sha1: FxHashMap<(i64, i64), String>,
+    md5: FxHashMap<(i64, i64), String>,
+    crc32: FxHashMap<(i64, i64), i64>,
+    checksum32: FxHashMap<(i64, i64), i64>,
+}
 
 fn main(_ctx: &mut ModuleContext, _data: &[u8]) -> Result<Hash, ModuleError> {
-    // With every scanned file the cache must be cleared.
-    SHA256_CACHE.with(|cache| cache.borrow_mut().clear());
-    SHA1_CACHE.with(|cache| cache.borrow_mut().clear());
-    MD5_CACHE.with(|cache| cache.borrow_mut().clear());
-    CRC32_CACHE.with(|cache| cache.borrow_mut().clear());
-    CHECKSUM32_CACHE.with(|cache| cache.borrow_mut().clear());
-
     Ok(Hash::new())
 }
 
@@ -58,12 +43,10 @@ fn md5_data(
     offset: i64,
     size: i64,
 ) -> Option<Lowercase<FixedLenString<32>>> {
-    let cached = MD5_CACHE.with(|cache| {
-        Some(Lowercase::<FixedLenString<32>>::from_slice(
-            ctx,
-            cache.borrow().get(&(offset, size))?.as_bytes(),
-        ))
-    });
+    let cached =
+        ctx.module_state::<Cache>().md5.get(&(offset, size)).map(|s| {
+            Lowercase::<FixedLenString<32>>::from_slice(ctx, s.as_bytes())
+        });
 
     if cached.is_some() {
         return cached;
@@ -76,9 +59,7 @@ fn md5_data(
 
     let digest = hex::encode(hasher.finalize());
 
-    MD5_CACHE.with(|cache| {
-        cache.borrow_mut().insert((offset, size), digest.clone());
-    });
+    ctx.module_state::<Cache>().md5.insert((offset, size), digest.clone());
 
     Some(Lowercase::<FixedLenString<32>>::new(digest))
 }
@@ -104,12 +85,10 @@ fn sha1_data(
     offset: i64,
     size: i64,
 ) -> Option<Lowercase<FixedLenString<40>>> {
-    let cached = SHA1_CACHE.with(|cache| {
-        Some(Lowercase::<FixedLenString<40>>::from_slice(
-            ctx,
-            cache.borrow().get(&(offset, size))?.as_bytes(),
-        ))
-    });
+    let cached =
+        ctx.module_state::<Cache>().sha1.get(&(offset, size)).map(|s| {
+            Lowercase::<FixedLenString<40>>::from_slice(ctx, s.as_bytes())
+        });
 
     if cached.is_some() {
         return cached;
@@ -122,9 +101,7 @@ fn sha1_data(
 
     let digest = hex::encode(hasher.finalize());
 
-    SHA1_CACHE.with(|cache| {
-        cache.borrow_mut().insert((offset, size), digest.clone());
-    });
+    ctx.module_state::<Cache>().sha1.insert((offset, size), digest.clone());
 
     Some(Lowercase::<FixedLenString<40>>::new(digest))
 }
@@ -150,12 +127,10 @@ fn sha256_data(
     offset: i64,
     size: i64,
 ) -> Option<Lowercase<FixedLenString<64>>> {
-    let cached = SHA256_CACHE.with(|cache| {
-        Some(Lowercase::<FixedLenString<64>>::from_slice(
-            ctx,
-            cache.borrow().get(&(offset, size))?.as_bytes(),
-        ))
-    });
+    let cached =
+        ctx.module_state::<Cache>().sha256.get(&(offset, size)).map(|s| {
+            Lowercase::<FixedLenString<64>>::from_slice(ctx, s.as_bytes())
+        });
 
     if cached.is_some() {
         return cached;
@@ -168,9 +143,7 @@ fn sha256_data(
 
     let digest = hex::encode(hasher.finalize());
 
-    SHA256_CACHE.with(|cache| {
-        cache.borrow_mut().insert((offset, size), digest.clone());
-    });
+    ctx.module_state::<Cache>().sha256.insert((offset, size), digest.clone());
 
     Some(Lowercase::<FixedLenString<64>>::new(digest))
 }
@@ -192,9 +165,8 @@ fn sha256_str(
 /// Calculates the CRC32 checksum of a portion of the scanned data.
 #[module_export(name = "crc32")]
 fn crc_data(ctx: &ScanContext, offset: i64, size: i64) -> Option<i64> {
-    let cached = CRC32_CACHE.with(|cache| -> Option<i64> {
-        Some(*cache.borrow().get(&(offset, size))?)
-    });
+    let cached =
+        ctx.module_state::<Cache>().crc32.get(&(offset, size)).copied();
 
     if cached.is_some() {
         return cached;
@@ -203,9 +175,7 @@ fn crc_data(ctx: &ScanContext, offset: i64, size: i64) -> Option<i64> {
     let data = data_slice(ctx, offset, size)?;
     let crc = crc32fast::hash(data);
 
-    CRC32_CACHE.with(|cache| {
-        cache.borrow_mut().insert((offset, size), crc.into());
-    });
+    ctx.module_state::<Cache>().crc32.insert((offset, size), crc.into());
 
     Some(crc.into())
 }
@@ -241,9 +211,8 @@ fn checksum32(data: &[u8]) -> u32 {
 /// Calculates the 32-bit checksum of a portion of the scanned data.
 #[module_export(name = "checksum32")]
 fn checksum_data(ctx: &ScanContext, offset: i64, size: i64) -> Option<i64> {
-    let cached = CHECKSUM32_CACHE.with(|cache| -> Option<i64> {
-        Some(*cache.borrow().get(&(offset, size))?)
-    });
+    let cached =
+        ctx.module_state::<Cache>().checksum32.get(&(offset, size)).copied();
 
     if cached.is_some() {
         return cached;
@@ -252,9 +221,9 @@ fn checksum_data(ctx: &ScanContext, offset: i64, size: i64) -> Option<i64> {
     let data = data_slice(ctx, offset, size)?;
     let checksum = checksum32(data);
 
-    CHECKSUM32_CACHE.with(|cache| {
-        cache.borrow_mut().insert((offset, size), checksum.into());
-    });
+    ctx.module_state::<Cache>()
+        .checksum32
+        .insert((offset, size), checksum.into());
 
     Some(checksum.into())
 }

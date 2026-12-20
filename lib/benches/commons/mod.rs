@@ -16,10 +16,10 @@ pub fn create_binary_from_ihex(ihex: &str) -> Vec<u8> {
 pub fn create_binary_from_zipped_ihex<P: AsRef<Path>>(path: P) -> Vec<u8> {
     let path = path.as_ref();
     let f = File::open(path)
-        .unwrap_or_else(|_| panic!("can not open file: {:?}", &path));
+        .unwrap_or_else(|_| panic!("can not open file: {:?}", path));
 
     let mut zip = zip::ZipArchive::new(f)
-        .unwrap_or_else(|_| panic!("can not unzip file: {:?}", &path));
+        .unwrap_or_else(|_| panic!("can not unzip file: {:?}", path));
 
     let path_without_zip_ext = path.with_extension("");
     let inner_file_name =
@@ -28,13 +28,13 @@ pub fn create_binary_from_zipped_ihex<P: AsRef<Path>>(path: P) -> Vec<u8> {
     let mut inner_file = zip.by_name(inner_file_name).unwrap_or_else(|_| {
         panic!(
             "ZIP archive {:?} doesn't contain file: {:?}",
-            &path, &inner_file_name
+            path, inner_file_name
         )
     });
 
     let mut ihex = String::new();
     inner_file.read_to_string(&mut ihex).unwrap_or_else(|_| {
-        panic!("can not read ihex content from : {:?}", &path)
+        panic!("can not read ihex content from : {:?}", path)
     });
 
     create_binary_from_ihex(ihex.as_str())

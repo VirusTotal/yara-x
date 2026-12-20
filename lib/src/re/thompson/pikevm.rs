@@ -1,4 +1,3 @@
-use bitvec::array::BitArray;
 use std::mem;
 use std::ops::ControlFlow;
 
@@ -315,6 +314,9 @@ impl<'r> PikeVM<'r> {
     }
 }
 
+const SPLIT_WORDS: usize = (SplitId::MAX + 1).div_ceil(u64::BITS as usize);
+const _: () = assert!(SPLIT_WORDS == 128);
+
 /// Structure used by the [`epsilon_closure`] function for maintaining
 /// its state during the computation of an epsilon closure. See the
 /// documentation of [`epsilon_closure`] for details.
@@ -322,39 +324,69 @@ pub struct EpsilonClosureState {
     /// Pairs (instruction pointer, repetition count) describing the existing
     /// threads.
     threads: Vec<Thread>,
-    /// This bit array has one bit per possible value of SplitId. If the
-    /// split instruction with SplitId = N is executed, the N-th bit in the
-    /// array is set to 1.
-    executed_splits:
-        BitArray<[usize; SplitId::MAX.div_ceil(usize::BITS as usize)]>,
-    /// Indicates whether the `executed_splits` bit array needs to be
-    /// cleared during the next call to [`EpsilonClosureState::executed`].
-    dirty: bool,
+    /// Bitset with one bit per possible value of `SplitId`. If the split
+    /// instruction with `SplitId = N` is executed during the current
+    /// `epsilon_closure` call, bit `N` is set to 1.
+    executed_splits: [u64; SPLIT_WORDS],
+    /// Two-level bitmask tracking which words in `executed_splits` are
+    /// non-zero (bit `i` of `dirty_words[0]` covers word `i` for `0..64`, and
+    /// bit `i` of `dirty_words[1]` covers word `64 + i` for `64..128`).
+    /// Allows `clear_splits` to reset only touched words instead of zeroing
+    /// the entire 1 KiB array.
+    dirty_words: [u64; 2],
 }
 
 impl EpsilonClosureState {
     pub fn new() -> Self {
         Self {
             threads: Vec::new(),
-            executed_splits: Default::default(),
-            dirty: false,
+            executed_splits: [0; SPLIT_WORDS],
+            dirty_words: [0; 2],
         }
     }
 
     #[inline(always)]
     pub fn executed(&mut self, split_id: SplitId) -> bool {
-        if self.dirty {
-            self.executed_splits.fill(false);
-            self.dirty = false;
+        let idx = usize::from(split_id);
+        let word_idx = idx >> 6;
+        let mask = 1u64 << (idx & 63);
+        // SAFETY: `SplitId` is bounded by `SplitId::MAX` (8191), so
+        // `word_idx < SPLIT_WORDS` (128) and `(word_idx >> 6) < 2` always hold.
+        let word = unsafe { self.executed_splits.get_unchecked_mut(word_idx) };
+        if *word & mask != 0 {
+            return true;
         }
+        *word |= mask;
         unsafe {
-            let executed = *self
-                .executed_splits
-                .get_unchecked(std::convert::Into::<usize>::into(split_id));
-            if !executed {
-                self.executed_splits.set_unchecked(split_id.into(), true);
+            *self.dirty_words.get_unchecked_mut(word_idx >> 6) |=
+                1u64 << (word_idx & 63);
+        }
+        false
+    }
+
+    #[inline(always)]
+    fn clear_splits(&mut self) {
+        let mut lo = self.dirty_words[0];
+        let mut hi = self.dirty_words[1];
+        if (lo | hi) == 0 {
+            return;
+        }
+        self.dirty_words = [0; 2];
+        while lo != 0 {
+            let word_idx = lo.trailing_zeros() as usize;
+            // SAFETY: `word_idx < 64 < SPLIT_WORDS`.
+            unsafe {
+                *self.executed_splits.get_unchecked_mut(word_idx) = 0;
             }
-            executed
+            lo &= lo - 1;
+        }
+        while hi != 0 {
+            let word_idx = hi.trailing_zeros() as usize + 64;
+            // SAFETY: `64 <= word_idx < 128 == SPLIT_WORDS`.
+            unsafe {
+                *self.executed_splits.get_unchecked_mut(word_idx) = 0;
+            }
+            hi &= hi - 1;
         }
     }
 }
@@ -395,7 +427,6 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
     closure: &mut Vec<Thread>,
 ) {
     state.threads.push((start.location().try_into().unwrap(), rep_count));
-    state.dirty = true;
 
     // Normalize neighboring bytes into input text order `(left, right)` once
     // so look-around assertions don't depend on the VM's scan direction.
@@ -423,7 +454,7 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
     };
 
     let apply_offset = |ip: u32, offset: Offset| -> u32 {
-        (ip as isize).saturating_add(offset.into()).try_into().unwrap()
+        ip.wrapping_add_signed(offset.into())
     };
 
     while let Some((ip, mut rep_count)) = state.threads.pop() {
@@ -447,18 +478,12 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
             Instr::SplitA(id, offset) => {
                 if !state.executed(id) {
                     state.threads.push((apply_offset(ip, offset), rep_count));
-                    state.threads.push((
-                        apply_offset(ip, instr_size.into()),
-                        rep_count,
-                    ));
+                    state.threads.push((ip + instr_size as u32, rep_count));
                 }
             }
             Instr::SplitB(id, offset) => {
                 if !state.executed(id) {
-                    state.threads.push((
-                        apply_offset(ip, instr_size.into()),
-                        rep_count,
-                    ));
+                    state.threads.push((ip + instr_size as u32, rep_count));
                     state.threads.push((apply_offset(ip, offset), rep_count));
                 }
             }
@@ -474,9 +499,7 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
             Instr::RepeatGreedy { offset, min, max } => {
                 rep_count += 1;
                 if rep_count >= min {
-                    state
-                        .threads
-                        .push((apply_offset(ip, instr_size.into()), 0));
+                    state.threads.push((ip + instr_size as u32, 0));
                 }
                 if rep_count < max {
                     state.threads.push((apply_offset(ip, offset), rep_count));
@@ -488,9 +511,7 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
                     state.threads.push((apply_offset(ip, offset), rep_count));
                 }
                 if rep_count >= min {
-                    state
-                        .threads
-                        .push((apply_offset(ip, instr_size.into()), 0));
+                    state.threads.push((ip + instr_size as u32, 0));
                 }
             }
             Instr::Jump(offset) => {
@@ -520,12 +541,40 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
                     _ => unreachable!(),
                 };
                 if is_match {
-                    state.threads.push((
-                        apply_offset(ip, instr_size.into()),
-                        rep_count,
-                    ));
+                    state.threads.push((ip + instr_size as u32, rep_count));
                 }
             }
+        }
+    }
+
+    state.clear_splits();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EpsilonClosureState;
+    use crate::re::thompson::instr::SplitId;
+
+    #[test]
+    fn epsilon_closure_state_sparse_clear() {
+        let mut state = EpsilonClosureState::new();
+        let ids: Vec<SplitId> =
+            [0u16, 1, 63, 64, 4095, 4096, SplitId::MAX as u16]
+                .into_iter()
+                .map(|v| SplitId::from_le_bytes(v.to_le_bytes()))
+                .collect();
+
+        for &id in &ids {
+            assert!(!state.executed(id));
+            assert!(state.executed(id));
+        }
+
+        state.clear_splits();
+        assert_eq!(state.dirty_words, [0; 2]);
+        assert!(state.executed_splits.iter().all(|&w| w == 0));
+
+        for &id in &ids {
+            assert!(!state.executed(id));
         }
     }
 }

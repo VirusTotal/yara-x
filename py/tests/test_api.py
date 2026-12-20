@@ -536,8 +536,15 @@ def test_module():
   # We aren't interested in testing the actual parsing functionality of the
   # module as that is covered in module tests. Instead we just want to make sure
   # we get a dict object back, and we can do that by passing non-PE data.
-  result = yara_x.Module('PE').invoke(b'ERS')
-  assert isinstance(result, dict)
+  module = yara_x.Module('PE')
+  for data in [b'ERS', bytearray(b'ERS'), memoryview(b'ERS')]:
+    result = module.invoke(data)
+    assert isinstance(result, dict)
+
+  with pytest.raises(BufferError):
+    module.invoke(memoryview(b'ERS')[::2])
+  with pytest.raises(TypeError):
+    module.invoke('ERS')
 
 
 def test_compiler_disables_includes():
@@ -664,3 +671,146 @@ def test_check_rule_name_regexp_error():
                      match=r"this rule name does not match regex `\^foo`"):
     compiler.add_source(rule)
   assert len(compiler.errors()) == 2
+
+def test_scan_releases_gil(tmp_path):
+  import threading
+  import time
+
+  # This condition keeps the scanner busy for ~100ms without matching. The
+  # scan must be much longer than the interpreter's switch interval (5ms).
+  rules = yara_x.compile(
+      'rule slow { condition: for any i in (0..200000000) : (i == -1) }')
+  scanner = yara_x.Scanner(rules)
+  options = yara_x.ScanOptions()
+  path = tmp_path / 'data'
+  path.write_bytes(b'foo')
+
+  def assert_releases_gil(scan):
+    # Measures the longest gap during which another Python thread cannot run.
+    # Avoids short timeouts like Event.wait(0.001), which quantize to ~15.6ms
+    # on Windows. If the GIL is held during `scan`, the probe thread stalls
+    # for the entire scan duration (max_gap ~= elapsed).
+    started = threading.Event()
+    stop = threading.Event()
+    max_gap = 0.0
+
+    def probe():
+      nonlocal max_gap
+      prev = time.monotonic()
+      started.set()
+      while not stop.is_set():
+        now = time.monotonic()
+        gap = now - prev
+        if gap > max_gap:
+          max_gap = gap
+        prev = now
+      gap = time.monotonic() - prev
+      if gap > max_gap:
+        max_gap = gap
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    started.wait()
+    t0 = time.monotonic()
+    scan()
+    elapsed = time.monotonic() - t0
+    stop.set()
+    thread.join()
+    assert max_gap < elapsed * 0.5, (
+        f'GIL appears to have been held during scan '
+        f'(max_gap={max_gap:.4f}s, elapsed={elapsed:.4f}s)')
+
+  assert_releases_gil(lambda: rules.scan(b'foo'))
+  assert_releases_gil(lambda: rules.scan_with_options(b'foo', options))
+  assert_releases_gil(lambda: scanner.scan(b'foo'))
+  assert_releases_gil(lambda: scanner.scan_with_options(b'foo', options))
+  assert_releases_gil(lambda: scanner.scan_file(str(path)))
+  assert_releases_gil(
+      lambda: scanner.scan_file_with_options(str(path), options))
+
+
+def test_scan_in_parallel():
+  import concurrent.futures
+
+  # The console callback runs in the scanning thread, which must acquire
+  # the GIL again for calling it.
+  rules = yara_x.compile(
+      'import "console" '
+      'rule test { strings: $a = "foo" condition: $a and console.log("hit") }')
+  logs = []
+
+  def scan(i):
+    # Rules can be shared between threads, scanners can't.
+    scanner = yara_x.Scanner(rules)
+    scanner.console_log(logs.append)
+    data = b'foo' if i % 2 == 0 else b'bar'
+    return [
+        len(scanner.scan(data).matching_rules)
+        + len(rules.scan(data).matching_rules)
+        for _ in range(100)
+    ]
+
+  with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    results = list(pool.map(scan, range(8)))
+
+  assert results == [[2] * 100, [0] * 100] * 4
+  assert logs == ['hit'] * 400
+
+
+def test_scan_buffers(tmp_path):
+  import array
+  import mmap
+
+  rules = yara_x.compile('rule test { strings: $a = "foo" condition: $a }')
+  scanner = yara_x.Scanner(rules)
+
+  path = tmp_path / 'data'
+  path.write_bytes(b'xxfooxx')
+
+  class BytesSubclass(bytes):
+    pass
+
+  with path.open('rb') as f, \
+      mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+    for data in [
+        b'xxfooxx',
+        BytesSubclass(b'xxfooxx'),
+        bytearray(b'xxfooxx'),
+        memoryview(b'xxfooxx'),
+        memoryview(b'xxfooxx')[2:5],
+        array.array('B', b'xxfooxx'),
+        mm,
+    ]:
+      assert len(rules.scan(data).matching_rules) == 1
+      assert len(scanner.scan(data).matching_rules) == 1
+
+  for empty in [b'', bytearray(), memoryview(b'')]:
+    assert len(rules.scan(empty).matching_rules) == 0
+    assert len(scanner.scan(empty).matching_rules) == 0
+
+  # Non-contiguous buffers, and buffers with items larger than one byte, are
+  # not accepted.
+  with pytest.raises(BufferError):
+    scanner.scan(memoryview(b'xxfooxx')[::2])
+  with pytest.raises(BufferError):
+    scanner.scan(memoryview(b'xxfooxxx').cast('I'))
+  with pytest.raises(TypeError):
+    scanner.scan('foo')
+
+
+def test_scan_writable_buffer_is_copied():
+  # The console callback runs in the middle of the scan. Modifying the
+  # bytearray from there doesn't affect the data being scanned.
+  rules = yara_x.compile(
+      'import "console" '
+      'rule test { condition: console.log("x") and uint8(0) == 0x41 }')
+  scanner = yara_x.Scanner(rules)
+  data = bytearray(b'AAAA')
+
+  def callback(_):
+    data[0] = 0x42
+    data.extend(b'B' * 4096)
+
+  scanner.console_log(callback)
+  assert len(scanner.scan(data).matching_rules) == 1
+  assert data[0] == 0x42

@@ -332,10 +332,10 @@ is required while version is optional.
 | number_of_signatures                 | integer                         | Length of `signatures`                           |
 | version_info                         | dictionary                      | Dictionary with PE version information           |
 | version_info_list                    | [KeyValue](#keyvalue) array     | Like `version_info` but as array                 |
-| rich_signature                       | [RichSignature](#richSignature) | Rich signature information                       |
+| rich_signature                       | [RichSignature](#richsignature) | Rich signature information                       |
 | pdb_path                             | string                          | PDB path                                         |
 | sections                             | [Section](#section) array       | Sections                                         |
-| data_directories                     | [DirEntry](#dirEntry) array     | Data directory entries                           |
+| data_directories                     | [DirEntry](#direntry) array     | Data directory entries                           |
 | resource_timestamp                   | integer                         | Resource timestamp (as Unix timestamp)           |
 | resource_version                     | [Version](#version)             | Resource version                                 |
 | resources                            | [Resource](#resource) array     | Resources                                        |

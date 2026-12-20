@@ -1,6 +1,7 @@
-use bstr::BString;
+use bstr::{BStr, BString, ByteSlice};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -10,6 +11,24 @@ use crate::wasm::WasmExport;
 
 thread_local! {
     static BUILTIN_METHODS: OnceCell<Rc<SymbolTable>> = const { OnceCell::new() };
+}
+
+/// Key of a [`Map::StringKeys`].
+///
+/// Stored as [`Rc<BString>`] so iterating a map from WASM returns a shared
+/// handle to the stored key instead of copying it on every iteration and
+/// accumulating duplicate entries in [`crate::scanner::ScanContext::runtime_objects`].
+///
+/// Implements [`Borrow<BStr>`] (consistent with the derived `PartialEq`, `Eq`,
+/// and `Hash`) so by-key lookups with `&BStr` work unchanged.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub(crate) struct StringKey(pub Rc<BString>);
+
+impl Borrow<BStr> for StringKey {
+    #[inline]
+    fn borrow(&self) -> &BStr {
+        self.0.as_bstr()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -31,7 +50,10 @@ pub(crate) enum Map {
         map: IndexMap<i64, TypeValue>,
     },
     /// A map that has string keys.
-    StringKeys { deputy: Option<TypeValue>, map: IndexMap<BString, TypeValue> },
+    StringKeys {
+        deputy: Option<TypeValue>,
+        map: IndexMap<StringKey, TypeValue>,
+    },
 }
 
 impl Map {
@@ -71,12 +93,12 @@ impl Map {
         }
     }
 
-    /// Returns the map as an [`IndexMap`] with integer keys.
+    /// Returns the map as an [`IndexMap`] with string keys.
     ///
     /// # Panics
     ///
     /// If the map is not the [`Map::StringKeys`] variant.
-    pub fn with_string_keys(&self) -> &IndexMap<BString, TypeValue> {
+    pub fn with_string_keys(&self) -> &IndexMap<StringKey, TypeValue> {
         match self {
             Map::StringKeys { map, .. } => map,
             _ => panic!(

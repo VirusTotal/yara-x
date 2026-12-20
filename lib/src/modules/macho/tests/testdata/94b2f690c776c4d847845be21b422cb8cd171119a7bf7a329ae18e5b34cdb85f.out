@@ -4,7 +4,7 @@ cpusubtype: 0x1
 filetype: 2
 ncmds: 7
 sizeofcmds: 928
-flags: 0x1
+flags: 0x1  # MH_NOUNDEFS
 number_of_segments: 4
 entry_point: 3952
 symtab:

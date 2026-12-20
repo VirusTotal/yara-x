@@ -22,8 +22,8 @@ use walrus::ir::{
 use walrus::{FunctionId, InstrSeqBuilder, ValType};
 
 use crate::compiler::ir::{
-    Expr, ExprId, ForIn, ForOf, IR, Iterable, MatchAnchor, PatternIdx,
-    Quantifier,
+    Expr, ExprId, ForIn, ForOf, IR, Iterable, MatchAnchor, OfAnchor,
+    PatternIdx, Quantifier,
 };
 use crate::compiler::{
     FieldAccess, ForVars, LiteralId, OfExprTuple, OfPatternSet, PatternId,
@@ -490,15 +490,11 @@ fn emit_expr(
         }
 
         Expr::And { operands } => {
-            ctx.emit_search_for_pattern_stack.push(true);
             emit_and(ctx, ir, operands.as_slice(), instr);
-            ctx.emit_search_for_pattern_stack.pop();
         }
 
         Expr::Or { operands } => {
-            ctx.emit_search_for_pattern_stack.push(true);
             emit_or(ctx, ir, operands.as_slice(), instr);
-            ctx.emit_search_for_pattern_stack.pop();
         }
 
         Expr::Minus { operand, is_float } => {
@@ -984,18 +980,30 @@ fn emit_or(
             let or_end = block.id();
             block.block(None, |or_true_block| {
                 let or_true = or_true_block.id();
-                for operand in operands.iter() {
+                let mut emit_operand = |ctx: &mut EmitContext, operand| {
                     catch_undef(
                         ctx,
                         None,
                         or_true_block,
                         |ctx, instr| {
-                            emit_bool_expr(ctx, ir, *operand, instr);
+                            emit_bool_expr(ctx, ir, operand, instr);
                             instr.br_if(or_true);
                         },
                         |_, _| {},
                     );
+                };
+
+                // The first operand is always executed; the remaining ones may
+                // be skipped if an earlier operand evaluates to true.
+                if let Some((first, rest)) = operands.split_first() {
+                    emit_operand(ctx, *first);
+                    emit_conditional(ctx, |ctx| {
+                        for operand in rest {
+                            emit_operand(ctx, *operand);
+                        }
+                    });
                 }
+
                 or_true_block.i32_const(0);
                 or_true_block.br(or_end);
             });
@@ -1249,9 +1257,18 @@ fn emit_field_access(
 /// To handle this, a stack of boolean values is maintained. The top of the
 /// stack indicates whether it is necessary to emit the call to
 /// `search_for_patterns`. Once the call is emitted, the top value is set to
-/// `false`. To correctly account for short-circuiting behavior, a new `true`
-/// value is pushed onto the stack whenever an `AND` or `OR` expression is
-/// encountered.
+/// `false`. Whenever code that may not be executed at runtime is emitted —
+/// such as the remaining operands of a short-circuiting `OR`, the body of a
+/// loop that can have zero iterations, the branches of a switch, or the body
+/// of a `catch_undef` that can exit early — the current top value is pushed
+/// onto the stack and popped afterward. For example:
+///
+/// ```text
+/// (for any s in pe.sections : ($a)) or $b
+/// ```
+///
+/// If `pe.sections` is empty `$a` is never evaluated, and `$b` is the one that
+/// must trigger the search. See [`emit_conditional`] and [`catch_undef`].
 fn emit_lazy_call_to_search_for_patterns(
     ctx: &mut EmitContext,
     instr: &mut InstrSeqBuilder,
@@ -1274,6 +1291,21 @@ fn emit_lazy_call_to_search_for_patterns(
         let top = ctx.emit_search_for_pattern_stack.last_mut().unwrap();
         *top = false;
     }
+}
+
+/// Emits code that may not be executed at runtime.
+///
+/// Calls to `search_for_patterns` emitted by `f` are not taken into account by
+/// the code that comes after, because they are not guaranteed to be executed.
+fn emit_conditional<R>(
+    ctx: &mut EmitContext,
+    f: impl FnOnce(&mut EmitContext) -> R,
+) -> R {
+    let top = *ctx.emit_search_for_pattern_stack.last().unwrap();
+    ctx.emit_search_for_pattern_stack.push(top);
+    let result = f(ctx);
+    ctx.emit_search_for_pattern_stack.pop();
+    result
 }
 
 fn emit_pattern_match(
@@ -1697,7 +1729,7 @@ fn emit_of_pattern_set(
     // match. All remaining cases must be evaluated by emitting a loop.
     match (&of.quantifier, &of.items, &of.anchor) {
         // `any of them`
-        (Quantifier::Any, _, MatchAnchor::None) => {
+        (Quantifier::Any, _, OfAnchor::None) => {
             if ranges.len() == 1 {
                 let range = ranges.pop().unwrap();
                 let start: i32 = (*range.start()).into();
@@ -1751,7 +1783,7 @@ fn emit_of_pattern_set(
             }
         }
         // `all of them`
-        (Quantifier::All, _, MatchAnchor::None) => {
+        (Quantifier::All, _, OfAnchor::None) => {
             if ranges.len() == 1 {
                 let range = ranges.pop().unwrap();
                 let start: i32 = (*range.start()).into();
@@ -1806,7 +1838,7 @@ fn emit_of_pattern_set(
         }
         // `n of them` but all the pattern IDs are contiguous (there's a
         // single range)
-        (Quantifier::Expr(quantifier), _, MatchAnchor::None)
+        (Quantifier::Expr(quantifier), _, OfAnchor::None)
             if ranges.len() == 1 =>
         {
             let range = ranges.pop().unwrap();
@@ -1834,6 +1866,33 @@ fn emit_of_pattern_set_with_loop(
 
     let num_patterns = of.items.len();
     let mut patterns = of.items.iter();
+
+    // Evaluate non-constant anchor expressions once before the loop and store
+    // them in variables. This avoids re-evaluating them on every iteration and
+    // ensures undefined anchors propagate out of the `of` statement instead of
+    // being swallowed by the per-iteration `catch_undef` inside `emit_for`.
+    match &of.anchor {
+        OfAnchor::None => {}
+        OfAnchor::At { offset, var } => {
+            if let Some(var) = var {
+                set_var(ctx, instr, *var, |ctx, instr| {
+                    emit_expr(ctx, ir, *offset, instr);
+                });
+            }
+        }
+        OfAnchor::In { range, lower_bound_var, upper_bound_var } => {
+            if let Some(var) = lower_bound_var {
+                set_var(ctx, instr, *var, |ctx, instr| {
+                    emit_expr(ctx, ir, range.lower_bound, instr);
+                });
+            }
+            if let Some(var) = upper_bound_var {
+                set_var(ctx, instr, *var, |ctx, instr| {
+                    emit_expr(ctx, ir, range.upper_bound, instr);
+                });
+            }
+        }
+    }
 
     emit_for(
         ctx,
@@ -1868,18 +1927,30 @@ fn emit_of_pattern_set_with_loop(
             instr.unop(UnaryOp::I32WrapI64);
 
             match &of.anchor {
-                MatchAnchor::None => {
+                OfAnchor::None => {
                     instr.call(ctx.wasm_symbols.check_for_pattern_match);
                 }
-                MatchAnchor::At(offset) => {
-                    emit_expr(ctx, ir, *offset, instr);
+                OfAnchor::At { offset, var } => {
+                    if let Some(var) = var {
+                        load_var(ctx, instr, *var);
+                    } else {
+                        emit_expr(ctx, ir, *offset, instr);
+                    }
                     instr.call(ctx.function_id(
                         wasm::export__is_pat_match_at.mangled_name,
                     ));
                 }
-                MatchAnchor::In(range) => {
-                    emit_expr(ctx, ir, range.lower_bound, instr);
-                    emit_expr(ctx, ir, range.upper_bound, instr);
+                OfAnchor::In { range, lower_bound_var, upper_bound_var } => {
+                    if let Some(var) = lower_bound_var {
+                        load_var(ctx, instr, *var);
+                    } else {
+                        emit_expr(ctx, ir, range.lower_bound, instr);
+                    }
+                    if let Some(var) = upper_bound_var {
+                        load_var(ctx, instr, *var);
+                    } else {
+                        emit_expr(ctx, ir, range.upper_bound, instr);
+                    }
                     instr.call(ctx.function_id(
                         wasm::export__is_pat_match_in.mangled_name,
                     ));
@@ -1923,7 +1994,20 @@ fn emit_of_expr_tuple(
                     instr,
                     |ctx, instr| {
                         if let Some(expr) = expressions.next() {
-                            emit_bool_expr(ctx, ir, *expr, instr);
+                            // An undefined item counts as false. It must be
+                            // handled here, otherwise it would abort the
+                            // whole `of` statement instead of this item.
+                            catch_undef(
+                                ctx,
+                                I32,
+                                instr,
+                                |ctx, instr| {
+                                    emit_bool_expr(ctx, ir, *expr, instr);
+                                },
+                                |_, instr| {
+                                    instr.i32_const(0);
+                                },
+                            );
                             return true;
                         }
                         false
@@ -2419,6 +2503,11 @@ fn emit_for<I, B, C, A>(
 
         loop_init(ctx, instr, n, loop_end);
 
+        // `loop_init` jumps to `loop_end` if there's nothing to iterate, so
+        // the code emitted from this point on may not be executed.
+        let top = *ctx.emit_search_for_pattern_stack.last().unwrap();
+        ctx.emit_search_for_pattern_stack.push(top);
+
         // Initialize `i` to zero.
         set_var(ctx, instr, i, |_, instr| {
             instr.i64_const(0);
@@ -2643,6 +2732,8 @@ fn emit_for<I, B, C, A>(
             }
         });
 
+        ctx.emit_search_for_pattern_stack.pop();
+
         // If this point is reached we have iterated over the whole range 0..n
         // without breaking out of the loop early.
         match quantifier {
@@ -2784,7 +2875,9 @@ fn emit_switch<F>(
     let mut branch_exprs = VecDeque::new();
     let mut branch_expr = instr.dangling_instr_seq(None);
 
-    while branch_generator(ctx, &mut branch_expr) {
+    // Only one of the branches is executed.
+    while emit_conditional(ctx, |ctx| branch_generator(ctx, &mut branch_expr))
+    {
         branch_exprs.push_back(branch_expr.id());
         branch_expr = instr.dangling_instr_seq(None);
     }
@@ -3321,7 +3414,13 @@ fn catch_undef(
         catch: Box::new(catch),
         used: false,
     });
+
+    let search_pending = *ctx.emit_search_for_pattern_stack.last().unwrap();
+    ctx.emit_search_for_pattern_stack.push(search_pending);
+
     expr(ctx, &mut block);
+
+    let search_pending = ctx.emit_search_for_pattern_stack.pop().unwrap();
 
     // Pop exception handler from the stack.
     let handler = ctx.exception_handler_stack.pop().unwrap();
@@ -3332,6 +3431,12 @@ fn catch_undef(
     if handler.used {
         instr.instr(walrus::ir::Block { seq: block_id });
     } else {
+        // Since the handler was never used, `expr` cannot exit early via an
+        // exception. If it emitted a call to `search_for_patterns`, code
+        // following `catch_undef` can rely on the search having already run.
+        if !search_pending {
+            *ctx.emit_search_for_pattern_stack.last_mut().unwrap() = false;
+        }
         let mut block_instrs = mem::take(block.instrs_mut());
         instr.instrs_mut().append(&mut block_instrs);
     }

@@ -46,6 +46,25 @@ Examples:
 --define some_bool=true
 --define some_str=\"foobar\""#;
 
+pub const MODULES_LIST_LONG_HELP: &str = r#"List available YARA modules
+
+Prints every YARA module compiled into this binary along with a short
+description of what it does.
+
+Examples:
+
+yr modules list"#;
+
+pub const MODULES_DOCUMENTATION_LONG_HELP: &str = r#"Print Markdown documentation for a YARA module
+
+Inspects the given module's fields, nested types, flags, constants, enums, and
+exported functions and prints a Markdown reference document to stdout.
+
+Examples:
+
+yr modules documentation pe
+yr modules documentation hash > hash.md"#;
+
 pub const DUMP_LONG_HELP: &str = r#"Show the data produced by YARA modules for a file
 
 YARA modules analyze files and extract information from them. This command shows all
@@ -193,6 +212,11 @@ Examples:
 pub const THREADS_LONG_HELP: &str = r#"Use the specified number of threads
 
 The default value is automatically determined based on the number of CPU cores."#;
+
+pub const TIMEOUT_LONG_HELP: &str = r#"Abort scanning after the given number of seconds
+
+The timeout applies to the entire scan operation (not per file). When the
+timeout is exceeded, scanning is aborted and the command exits with code 124."#;
 
 pub const SCAN_EXCLUDE_LONG_HELP: &str = r#"Exclude a file or directory from scanning
 
