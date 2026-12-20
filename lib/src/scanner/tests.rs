@@ -2362,6 +2362,7 @@ fn disabled_patterns_reset_and_ac_early_exit() {
         scanner.scan(b"hello_42_world").unwrap().matching_rules().len(),
         1
     );
+}
 
 fn hex_rule_matches(rule: &str, data: &[u8]) -> bool {
     let rules = crate::compile(rule).unwrap();
