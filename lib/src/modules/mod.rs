@@ -18,6 +18,7 @@ mod tests;
 
 pub(crate) mod field_docs;
 pub(crate) mod utils;
+pub(crate) mod wrappers;
 
 include!("modules.rs");
 
@@ -493,10 +494,14 @@ pub mod mods {
     #[allow(unused_imports)]
     #[allow(missing_docs)]
     pub mod prelude {
+        pub use crate::compiler::RegExpId;
         pub use crate::modules::Module;
         pub use crate::modules::ModuleContext;
         pub use crate::modules::ModuleError;
         pub use crate::modules::RegisteredModule;
+        pub use crate::modules::wrappers::{
+            ArrayRef, FieldValue, MapRef, StructRef,
+        };
         pub use crate::register_module;
         pub use crate::wasm::runtime::Caller;
         pub use crate::wasm::string::FixedLenString;
@@ -504,9 +509,10 @@ pub mod mods {
         pub use crate::wasm::string::String as _;
         pub use crate::wasm::string::{Lowercase, Uppercase};
         pub use crate::wasm::*;
-        pub use bstr::ByteSlice;
+        pub use bstr::{BStr, BString, ByteSlice};
         pub use inventory;
         pub use protobuf::MessageFull;
+        pub use std::rc::Rc;
         pub use yara_x_macros::wasm_export;
 
         /// Opaque scan context passed as first argument to functions exported from a

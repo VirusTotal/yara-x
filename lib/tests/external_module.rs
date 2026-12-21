@@ -454,3 +454,122 @@ fn orphaned_alias_is_not_global() {
         "unknown identifier `has_method`",
     );
 }
+
+mod rich_types {
+    use protobuf::well_known_types::api::{Api, Method};
+    use yara_x::mods::prelude::*;
+
+    register_module!("rich_types", Api, main);
+
+    fn main(_: &mut ModuleContext, _: &[u8]) -> Result<Api, ModuleError> {
+        let mut api = Api::new();
+        api.name = "acme.Service".to_string();
+
+        let mut method = Method::new();
+        method.name = "Ping".to_string();
+        api.methods.push(method);
+
+        let mut opt = protobuf::well_known_types::type_::Option::new();
+        opt.name = "v1".to_string();
+        api.options.push(opt);
+
+        let mut source =
+            protobuf::well_known_types::source_context::SourceContext::new();
+        source.file_name = "service.proto".to_string();
+        api.source_context = protobuf::MessageField::some(source);
+
+        Ok(api)
+    }
+
+    #[module_export(method_of = "google.protobuf.SourceContext")]
+    fn file_matches_re(
+        ctx: &ScanContext,
+        obj: Rc<StructRef>,
+        re: RegExpId,
+    ) -> Option<bool> {
+        let file_name = obj.field_by_name("file_name")?;
+        let s = file_name.try_as_string()?;
+        Some(ctx.regexp_matches(re, s.as_slice()))
+    }
+
+    #[module_export(method_of = "google.protobuf.SourceContext")]
+    fn opt_file_len(_ctx: &ScanContext, obj: Option<Rc<StructRef>>) -> i64 {
+        obj.and_then(|s| s.field_by_name("file_name"))
+            .and_then(|v| v.try_as_string().map(|s| s.len() as i64))
+            .unwrap_or(-1)
+    }
+
+    #[module_export(method_of = "google.protobuf.Api")]
+    fn method_count(_ctx: &ScanContext, api: Rc<StructRef>) -> i64 {
+        api.field_by_name("methods")
+            .and_then(|v| v.try_as_array())
+            .and_then(|arr| arr.structs().map(|it| it.len() as i64))
+            .unwrap_or(-1)
+    }
+
+    #[module_export(method_of = "google.protobuf.Api")]
+    fn first_method_name(
+        ctx: &ScanContext,
+        api: Rc<StructRef>,
+    ) -> Option<RuntimeString> {
+        let methods = api.field_by_name("methods")?.try_as_array()?;
+        let first = methods.structs()?.next()?;
+        let name = first.field_by_name("name")?;
+        let s = name.try_as_string()?;
+        Some(RuntimeString::from_slice(ctx, s.as_slice()))
+    }
+}
+
+mod rich_map {
+    use yara_x::mods::pe::PE;
+    use yara_x::mods::prelude::*;
+
+    register_module!("rich_map", PE, main);
+
+    fn main(_: &mut ModuleContext, _: &[u8]) -> Result<PE, ModuleError> {
+        let mut pe = PE::new();
+        pe.set_is_pe(false);
+        pe.version_info.insert("CompanyName".to_string(), "Acme".to_string());
+        Ok(pe)
+    }
+
+    #[module_export(method_of = "pe.PE")]
+    fn version_value(
+        ctx: &ScanContext,
+        pe: Rc<StructRef>,
+        key: RuntimeString,
+    ) -> Option<RuntimeString> {
+        let k = key.to_str(ctx).ok()?;
+        let m = pe.field_by_name("version_info")?.try_as_map()?;
+        let val = m.get_by_str(k)?;
+        let s = val.try_as_string()?;
+        Some(RuntimeString::from_slice(ctx, s.as_slice()))
+    }
+
+    #[module_export(method_of = "pe.PE")]
+    fn version_len(_ctx: &ScanContext, pe: Rc<StructRef>) -> i64 {
+        pe.field_by_name("version_info")
+            .and_then(|v| v.try_as_map())
+            .and_then(|m| m.str_entries().map(|it| it.len() as i64))
+            .unwrap_or(-1)
+    }
+}
+
+#[test]
+fn external_module_rich_arg_types() {
+    assert_matches(
+        r#"
+        import "rich_types"
+        import "rich_map"
+        rule test {
+            condition:
+                rich_types.source_context.file_matches_re(/^service\.proto$/) and
+                rich_types.source_context.opt_file_len() == 13 and
+                rich_types.method_count() == 1 and
+                rich_types.first_method_name() == "Ping" and
+                rich_map.version_value("CompanyName") == "Acme" and
+                rich_map.version_len() == 1
+        }
+        "#,
+    );
+}
