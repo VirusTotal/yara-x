@@ -1819,6 +1819,12 @@ fn verify_chain_of_matches(
 /// When some `atom` belonging to a regexp is found at `match_start`, verify
 /// that the regexp actually matches.
 ///
+/// For standalone regexps and the final piece of a chain (`LastInChain`), only
+/// the highest-priority forward match length is kept. For non-final pieces of
+/// a chained regexp (`Chained` without `LastInChain`), all distinct forward
+/// match lengths are emitted so downstream chain pieces can connect to
+/// whichever end offset satisfies the gap.
+///
 /// This function can produce multiple matches; `f` is called for every
 /// match found until it returns [`ControlFlow::Break`].
 fn verify_regexp(
@@ -1829,7 +1835,9 @@ fn verify_regexp(
     flags: SubPatternFlags,
     mut f: impl FnMut(Range<usize>) -> ControlFlow<()>,
 ) {
-    let mut fwd_match_len = None;
+    let all_fwd_matches = flags.contains(SubPatternFlags::Chained)
+        && !flags.contains(SubPatternFlags::LastInChain);
+    let mut fwd_match_lens: SmallVec<[usize; 4]> = SmallVec::new();
     let (bck_data, fwd_data) = scanned_data.split_at(match_start);
 
     // If the atom has some forward code, that's the code that should execute
@@ -1838,35 +1846,54 @@ fn verify_regexp(
     // faster and less general FastVM, or for the slower but more general
     // PikeVM.
     if let Some(fwd_code) = atom.fwd_code() {
-        // Both PikeVM and FastVM respect path priority order (ordered
-        // alternation and greedy/non-greedy jumps), so returning
-        // `ControlFlow::Break(())` selects the winning match in both engines.
         vm.try_match(fwd_code, fwd_data, bck_data, flags, |match_len| {
-            fwd_match_len = Some(match_len);
-            ControlFlow::Break(())
-        });
-    } else {
-        fwd_match_len = Some(atom.len());
-    }
-
-    let Some(fwd_match_len) = fwd_match_len else {
-        return;
-    };
-
-    if let Some(bck_code) = atom.bck_code() {
-        vm.try_match(bck_code, fwd_data, bck_data, flags, |bck_match_len| {
-            let range =
-                match_start - bck_match_len..match_start + fwd_match_len;
-            if verify_full_word(scanned_data, &range, flags, None) {
-                f(range)
-            } else {
+            if all_fwd_matches {
+                if fwd_match_lens.last() != Some(&match_len) {
+                    fwd_match_lens.push(match_len);
+                }
                 ControlFlow::Continue(())
+            } else {
+                // Both PikeVM and FastVM respect path priority order (ordered
+                // alternation and greedy/non-greedy jumps), so returning
+                // `ControlFlow::Break(())` selects the winning match in both
+                // engines.
+                if fwd_match_lens.is_empty() {
+                    fwd_match_lens.push(match_len);
+                } else {
+                    fwd_match_lens[0] = match_len;
+                }
+                ControlFlow::Break(())
             }
         });
     } else {
-        let range = match_start..match_start + fwd_match_len;
-        if verify_full_word(scanned_data, &range, flags, None) {
-            let _ = f(range);
+        fwd_match_lens.push(atom.len());
+    }
+
+    if fwd_match_lens.is_empty() {
+        return;
+    }
+
+    if let Some(bck_code) = atom.bck_code() {
+        vm.try_match(bck_code, fwd_data, bck_data, flags, |bck_match_len| {
+            let start = match_start - bck_match_len;
+            for &fwd_match_len in &fwd_match_lens {
+                let range = start..match_start + fwd_match_len;
+                if verify_full_word(scanned_data, &range, flags, None)
+                    && f(range).is_break()
+                {
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+    } else {
+        for &fwd_match_len in &fwd_match_lens {
+            let range = match_start..match_start + fwd_match_len;
+            if verify_full_word(scanned_data, &range, flags, None)
+                && f(range).is_break()
+            {
+                break;
+            }
         }
     }
 }

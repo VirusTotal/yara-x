@@ -2687,7 +2687,7 @@ impl Compiler<'_> {
 
         // HIR literals must always be matched case-sensitively (see comment in
         // `c_alternation_literal`).
-        let mut common_flags = SubPatternFlags::empty();
+        let mut common_flags = SubPatternFlags::Chained;
 
         if matches!(leading.is_greedy(), Some(true)) {
             common_flags.insert(SubPatternFlags::GreedyRegexp);
@@ -3316,6 +3316,8 @@ bitflags! {
         // Indicates that the pattern is a fast regexp. A fast regexp is one
         // that can be matched by the FastVM.
         const FastRegexp           = 0x40;
+        // Indicates that the sub-pattern is part of a chained pattern.
+        const Chained              = 0x80;
     }
 }
 

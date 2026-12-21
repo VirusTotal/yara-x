@@ -2646,6 +2646,40 @@ fn regexp_patterns_6() {
     pattern_match!(r"{ (31 78 79 | 31 7?) }", b"1xy", b"1xy");
     pattern_match!(r"{ (31 78 79 | 31 7?) }", b"1xz", b"1x");
     pattern_match!(r"{ (31 7? | 31 78 79) }", b"1xy", b"1x");
+
+    // Chained patterns where a non-final piece has multiple forward match ends
+    // (issue #963).
+    pattern_match!(r"/AAAA.{0,11}XYZ.*XYZ/s", b"AAAAXYZXYZ", b"AAAAXYZXYZ");
+    pattern_match!(
+        r"/AAAA.{0,11}XYZ.{0,201}XYZ/s",
+        b"AAAAXYZXYZ",
+        b"AAAAXYZXYZ"
+    );
+    pattern_match!(r"/AAAA.{0,3}XYZ.*XYZ/s", b"AAAAXYZXYZ", b"AAAAXYZXYZ");
+    pattern_match!(
+        r"/AAAA[A-Z]{0,11}XYZ.*XYZ/s",
+        b"AAAAXYZXYZ",
+        b"AAAAXYZXYZ"
+    );
+    pattern_match!(r"/AAAA(Q|XYZ)?XYZ.*XYZ/s", b"AAAAXYZXYZ", b"AAAAXYZXYZ");
+    pattern_match!(r"/AAAA.{0,11}XYZ.*XYZ/s", b"AAAAXYZ-XYZ", b"AAAAXYZ-XYZ");
+    pattern_match!(
+        r"/HEAD.*BBBB.{0,11}XYZ.*XYZ/s",
+        b"HEADBBBBXYZXYZ",
+        b"HEADBBBBXYZXYZ"
+    );
+    pattern_match!(
+        r"/AAAA.{0,11}XYZ.*XYZ/s wide",
+        b"A\0A\0A\0A\0X\0Y\0Z\0X\0Y\0Z\0",
+        b"A\0A\0A\0A\0X\0Y\0Z\0X\0Y\0Z\0"
+    );
+
+    let data = format!("AAAAXYZXYZ{}END", "-".repeat(200));
+    pattern_match!(
+        r"/AAAA.{0,11}?XYZ.{0,201}?END/s",
+        data.as_bytes(),
+        data.as_bytes()
+    );
 }
 
 #[test]
