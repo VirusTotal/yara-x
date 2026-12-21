@@ -58,6 +58,11 @@ TrendMicro's [whitepaper](https://documents.trendmicro.com/assets/pdf/TB_Telfhas
 
 NOTE: This function always returns an uppercase string.
 
+The result is `undefined` if the file doesn't have enough function symbols to
+compute the hash. YARA returns an empty string in that case, so conditions like
+`elf.telfhash() != "..."` or `not elf.telfhash() == "..."` are true in YARA and
+`undefined` in YARA-X.
+
 #### Example
 
 ```
