@@ -90,6 +90,7 @@ enum BehaviourTag {
   DISABLES_SECURITY = 72;
   CHECKS_VM = 73;
   ENCRYPTS_FILES = 74;
+  STUN_COMMUNICATION = 75;
 }
 
 enum VerdictTag {
