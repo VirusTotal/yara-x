@@ -2,8 +2,8 @@
 
 The parsing of regular expressions is actually done by the [`regex-syntax`][1]
 crate, which produces a high-level intermediate representation (HIR) for a
-given regular expression in text form. This crates provides its own [`hir::Hir`]
-type, but is just a thin wrapper around the [`regex_syntax::hir::Hir`] type.
+given regular expression in text form. This crate provides its own [`hir::Hir`]
+type, but it is just a thin wrapper around the [`regex_syntax::hir::Hir`] type.
 
 Both regexp patterns and hex patterns are converted into a [`hir::Hir`], as
 every YARA hex pattern can be boiled down to a regular expression. Both kinds
@@ -12,8 +12,8 @@ Then, given a [`hir::Hir`], a compiler produces code for a VM. This code is
 later executed for determining if some string matches the regular expression.
 
 This module provides two different implementations for the compiler and VM. One
-is based in the [Thompson's construction][2] algorithm and the Pike's VM
-described in [Regular Expression Matching: the Virtual Machine Approach][2].
+is based on the [Thompson's construction][2] algorithm and the Pike's VM
+described in [Regular Expression Matching: the Virtual Machine Approach][3].
 The other is a custom matching algorithm that can be used only with a subset
 of the regular expressions that comply with certain constraints, but is much
 faster at runtime.
@@ -166,7 +166,7 @@ pub(crate) enum InputByte {
 /// iterator you create. With [`WideIter::non_zero_first`] the iterator expects
 /// the first byte of each pair to be non-zero, and the second one to be zero.
 ///
-/// In the other hand, with [`WideIter::zero_first`] the iterator expects
+/// On the other hand, with [`WideIter::zero_first`] the iterator expects
 /// the first byte of each pair to be zero, and the second one to be the
 /// non-zero byte.
 ///
