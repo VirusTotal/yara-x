@@ -71,7 +71,7 @@ gcc `pkg-config --cflags yara_x_capi` `pkg-config --libs yara_x_capi` test.c
 
 The compilation should succeed without errors.
 
-Windows users can find all the files you need for importing the YARA-X library
+Windows users can find all the files they need for importing the YARA-X library
 in your project in the `target/x86_64-pc-windows-msvc/release` directory. This
 includes:
 
@@ -173,7 +173,7 @@ pub enum YRX_RESULT {
 /// The returned pointer is only valid until this thread calls some other
 /// function, as it can modify the last error and render the pointer to
 /// a previous error message invalid. Also, the pointer will be null if
-/// the most recent function was successfully.
+/// the most recent function was successful.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yrx_last_error() -> *const c_char {
     LAST_ERROR.with_borrow(|err| {

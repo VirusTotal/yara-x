@@ -270,7 +270,7 @@ typedef void (*YRX_SLOWEST_RULES_CALLBACK)(const char *namespace_,
 // The returned pointer is only valid until this thread calls some other
 // function, as it can modify the last error and render the pointer to
 // a previous error message invalid. Also, the pointer will be null if
-// the most recent function was successfully.
+// the most recent function was successful.
 const char *yrx_last_error(void);
 
 // Destroys a [`YRX_BUFFER`] object.

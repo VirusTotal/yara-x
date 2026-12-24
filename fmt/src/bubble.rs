@@ -41,8 +41,8 @@ rule test {
 ```
 
 In the tokens produced for that rule we can find the following sequence
-(some tokens have removed for simplicity and indentation has been added
-for illustrating highlighting the Begin/End blocks.
+(some tokens have been removed for simplicity and indentation has been added
+for highlighting the Begin/End blocks).
 
 Begin(pattern_def),
     Identifier("$a"),
@@ -63,9 +63,9 @@ because that newline character is actually separating the two pattern
 definitions, `$foo` and `$bar`. When creating rules that checks for the
 existence of newlines characters in-between pattern definitions, the fact
 that this newline character is buried deep inside the `pattern_mods` rule
-makes things a lot of harder.
+makes things a lot harder.
 
-This other sequence feels more much natural, and it's easier to work with:
+This other sequence feels much more natural, and it's easier to work with:
 
 Begin(pattern_def),
     Identifier("$a"),

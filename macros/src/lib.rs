@@ -85,7 +85,7 @@ mod wasm_export;
 /// }
 /// ```
 ///
-/// 4. Finally, we have the struct. The first field in the structure must be
+/// 5. Finally, we have the struct. The first field in the structure must be
 ///    `report: Report`. The rest of the fields vary from error to error
 ///
 ///
@@ -157,7 +157,7 @@ pub fn error_enum_macro_derive(input: TokenStream) -> TokenStream {
 ///
 /// Optionally, the `wasm_export` macro can receive the name used for exporting
 /// the function. If not specified, the function will be exported with the name
-/// it has in the Rust code, but you can specify a different name. This allow
+/// it has in the Rust code, but you can specify a different name. This allows
 /// having multiple functions with the same name, as long as their signatures
 /// are different.
 ///
