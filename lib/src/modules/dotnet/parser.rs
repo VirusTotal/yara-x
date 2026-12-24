@@ -27,7 +27,6 @@ type NomError<'a> = nom::error::Error<&'a [u8]>;
 #[derive(Display)]
 pub enum Error<'a> {
     InvalidDotNet,
-    InvalidCodedIndex,
     InvalidType,
     RecursionLimit,
     Parse(nom::Err<NomError<'a>>),
@@ -165,35 +164,27 @@ impl<'a> Dotnet<'a> {
 
         let (_, mut metadata) = Self::parse_metadata_root(raw_metadata)?;
 
-        let mut tilde_stream = None;
-        let mut strings_stream = None;
-        let mut us_stream = None;
-        let mut blob_stream = None;
-        let mut guid_stream = None;
-
-        for (i, header) in metadata.stream_headers.iter_mut().enumerate() {
+        for header in metadata.stream_headers.iter_mut() {
             // Offsets in stream headers are relative to the start of the
             // metadata, but here we make them relative to the start of the
             // file.
             header.offset = header.offset.saturating_add(raw_metadata_offset);
-
-            match header.name {
-                // Tilde stream, the "#-" name is not documented, but
-                // represents an unoptimized metadata stream.
-                b"#~" | b"#-" => tilde_stream = Some(i),
-                // Contains null-terminated UTF-8 strings that are referenced
-                // from other streams.
-                b"#Strings" => strings_stream = Some(i),
-                // US comes from user string. Contains UTF-16 strings.
-                b"#US" => us_stream = Some(i),
-                // Contains sequences of bytes.
-                b"#Blob" => blob_stream = Some(i),
-                // Contains a sequence of 128-bits GUIDs.
-                b"#GUID" => guid_stream = Some(i),
-                // Ignore streams with unknown names.
-                _ => {}
-            }
         }
+
+        let find = |name| find_stream(&metadata.stream_headers, name);
+
+        // Tilde stream, the "#-" name is not documented, but represents an
+        // unoptimized metadata stream.
+        let tilde_stream = find(b"#~").or_else(|| find(b"#-"));
+        // Contains null-terminated UTF-8 strings that are referenced from
+        // other streams.
+        let strings_stream = find(b"#Strings");
+        // US comes from user string. Contains UTF-16 strings.
+        let us_stream = find(b"#US");
+        // Contains sequences of bytes.
+        let blob_stream = find(b"#Blob");
+        // Contains a sequence of 128-bits GUIDs.
+        let guid_stream = find(b"#GUID");
 
         let mut dotnet = Self {
             data,
@@ -1288,7 +1279,7 @@ impl<'a> Dotnet<'a> {
                 )?;
                 Ok(())
             }
-            _ => unreachable!(),
+            _ => Err(Error::InvalidType),
         }
     }
 
@@ -1384,7 +1375,7 @@ impl<'a> Dotnet<'a> {
             Type::ValueType | Type::Class => {
                 let coded_index;
 
-                (remainder, coded_index) = map_res(var_uint, |v| {
+                (remainder, coded_index) = map(var_uint, |v| {
                     CodedIndex::from_u32(Table::TYPE_DEF_OR_REF, v)
                 })
                 .parse(remainder)?;
@@ -1688,10 +1679,8 @@ impl<'a> Dotnet<'a> {
         };
 
         move |input: &'a [u8]| {
-            map_res(self.index(index_size), |v| {
-                CodedIndex::from_u32(tables, v)
-            })
-            .parse(input)
+            map(self.index(index_size), |v| CodedIndex::from_u32(tables, v))
+                .parse(input)
         }
     }
 
@@ -2455,6 +2444,26 @@ struct StreamHeader<'a> {
     name: &'a [u8], // stream name (examples: "#Strings", "#GUID", "#~")
 }
 
+/// Returns the index of the stream with the given `name`.
+///
+/// Stream names should be unique, but some obfuscators add bogus streams with
+/// the names of the real ones. In such cases this function returns the stream
+/// that the .NET runtime uses, which depends on the format of the metadata:
+///
+/// * If there is a `#-` or a `#Schema` stream, the runtime opens the metadata
+///   as read/write and uses the first stream with the given name. ConfuserEx
+///   relies on this: it adds bogus `#GUID`, `#Strings` and `#Blob` streams
+///   after the real ones, followed by a `#Schema` stream.
+///
+/// * Otherwise the metadata is read-only, and the last stream is used.
+fn find_stream(headers: &[StreamHeader], name: &[u8]) -> Option<usize> {
+    if headers.iter().any(|h| matches!(h.name, b"#-" | b"#Schema")) {
+        headers.iter().position(|h| h.name == name)
+    } else {
+        headers.iter().rposition(|h| h.name == name)
+    }
+}
+
 /// An index into the `#Blob` stream.
 #[derive(Clone, Copy)]
 struct BlobIndex(u32);
@@ -2630,13 +2639,16 @@ impl CodedIndex {
     /// of the tables the coded index is actually being referring to, while
     /// the upper 32-N bits are used for the index itself. The value of N
     /// depends on the number of tables.
-    fn from_u32(tables: &[Table], u: u32) -> Result<Self, Error<'_>> {
+    ///
+    /// If the N lowest bits don't correspond to any of the tables, the index
+    /// refers to [`Table::Null`]. This is not an error because it shouldn't
+    /// prevent the remaining rows and tables from being parsed. For instance,
+    /// ConfuserEx adds a row like that to the DeclSecurity table.
+    fn from_u32(tables: &[Table], u: u32) -> Self {
         let tag_size = f64::log2(tables.len() as f64).ceil() as u32;
         let table_index = u & ((1 << tag_size) - 1);
-        let table = tables
-            .get(table_index as usize)
-            .cloned()
-            .ok_or(Error::InvalidCodedIndex)?;
+        let table =
+            tables.get(table_index as usize).copied().unwrap_or(Table::Null);
 
         let index = u >> tag_size;
 
@@ -2644,7 +2656,7 @@ impl CodedIndex {
         // we can use them as Rust vector indexes.
         let index = index.saturating_sub(1) as usize;
 
-        Ok(Self { table, index })
+        Self { table, index }
     }
 }
 
@@ -3475,6 +3487,57 @@ mod test {
         // Empty TypeDef names are filtered to None.
         assert_eq!(
             type_def(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).plain_name,
+            None
+        );
+    }
+
+    #[test]
+    fn duplicate_streams() {
+        let find = |names: &[&'static str], name: &str| {
+            let headers: Vec<_> = names
+                .iter()
+                .map(|name| StreamHeader {
+                    offset: 0,
+                    size: 0,
+                    name: name.as_bytes(),
+                })
+                .collect();
+            find_stream(&headers, name.as_bytes())
+        };
+
+        // Without `#-` or `#Schema` the last stream is used.
+        let names = ["#Strings", "#~", "#Strings", "#US", "#Blob"];
+        assert_eq!(find(&names, "#~"), Some(1));
+        assert_eq!(find(&names, "#Strings"), Some(2));
+        assert_eq!(find(&names, "#GUID"), None);
+
+        // Streams in a file protected by ConfuserEx, the first one is used.
+        let names = [
+            "#~", "#Strings", "#US", "#GUID", "#Blob", "#GUID", "#Strings",
+            "#Blob", "#Schema",
+        ];
+        assert_eq!(find(&names, "#Strings"), Some(1));
+        assert_eq!(find(&names, "#GUID"), Some(3));
+        assert_eq!(find(&names, "#Blob"), Some(4));
+
+        let names = ["#-", "#Strings", "#US", "#Blob", "#Strings"];
+        assert_eq!(find(&names, "#Strings"), Some(1));
+    }
+
+    #[test]
+    fn invalid_coded_index() {
+        let dotnet = Dotnet { num_rows: vec![0; 64], ..Default::default() };
+
+        // The table is determined by the two lowest bits, 3 is not valid.
+        let (remainder, index) = dotnet
+            .coded_index(Table::TYPE_DEF_OR_REF)
+            .parse(&[0xff, 0x7f, 0x01])
+            .unwrap();
+
+        assert_eq!(remainder, [0x01]);
+        assert_eq!(index.table, Table::Null);
+        assert_eq!(
+            dotnet.type_def_or_ref_fullname(&index, &mut 0, &[], &[]),
             None
         );
     }
