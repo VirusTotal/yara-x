@@ -1,6 +1,8 @@
 use std::mem;
 use std::ops::ControlFlow;
 
+use rustc_hash::FxHashSet;
+
 use super::instr::{Instr, InstrParser, Offset};
 use crate::re::thompson::instr::SplitId;
 use crate::re::{CodeLoc, DEFAULT_SCAN_LIMIT, InputByte, WideIter};
@@ -15,7 +17,7 @@ pub(crate) struct PikeVM<'r> {
     /// The set of currently active threads. Each item in this set is a
     /// position within the VM code, pointing to some VM instruction. Each item
     /// in the set is unique, the VM guarantees that there aren't two active
-    /// threads at the same VM instruction.
+    /// threads at the same VM instruction with the same repetition count.
     threads: Vec<Thread>,
     /// The set of threads that will become the active threads when the next
     /// byte is read from the input.
@@ -334,6 +336,17 @@ pub struct EpsilonClosureState {
     /// Allows `clear_splits` to reset only touched words instead of zeroing
     /// the entire 1 KiB array.
     dirty_words: [u64; 2],
+    /// Repetition count of the threads that executed the splits in
+    /// `executed_splits`.
+    rep_count: u32,
+    /// For each repeat instruction executed while computing the current
+    /// closure, the lowest repetition count among the threads that went back
+    /// to the start of the repetition having already reached the minimum
+    /// number of repetitions. See [`EpsilonClosureState::is_redundant`].
+    repeats: Vec<Thread>,
+    /// Threads in the closure. Used for finding duplicates only when the
+    /// closure has [`EpsilonClosureState::MAX_LINEAR_SEARCH`] threads or more.
+    seen: FxHashSet<Thread>,
 }
 
 impl EpsilonClosureState {
@@ -342,11 +355,77 @@ impl EpsilonClosureState {
             threads: Vec::new(),
             executed_splits: [0; SPLIT_WORDS],
             dirty_words: [0; 2],
+            rep_count: 0,
+            repeats: Vec::new(),
+            seen: FxHashSet::default(),
         }
     }
 
+    /// With fewer threads than this, looking for duplicates one by one is
+    /// faster than using a hash set.
+    const MAX_LINEAR_SEARCH: usize = 32;
+
+    /// Adds a thread to the closure if it is not already there.
+    ///
+    /// Two threads at the same instruction are not the same if they have
+    /// different repetition counts, one of them can run out of repetitions
+    /// before the other.
     #[inline(always)]
-    pub fn executed(&mut self, split_id: SplitId) -> bool {
+    fn add_thread(&mut self, closure: &mut Vec<Thread>, thread: Thread) {
+        if closure.len() < Self::MAX_LINEAR_SEARCH && self.seen.is_empty() {
+            if !closure.contains(&thread) {
+                closure.push(thread);
+            }
+        } else {
+            self.add_thread_slow(closure, thread);
+        }
+    }
+
+    #[inline(never)]
+    fn add_thread_slow(&mut self, closure: &mut Vec<Thread>, thread: Thread) {
+        if self.seen.is_empty() {
+            self.seen.extend(closure.iter().copied());
+        }
+        if self.seen.insert(thread) {
+            closure.push(thread);
+        }
+    }
+
+    /// Returns true if a thread that has already done `rep_count` iterations
+    /// of the repetition controlled by the repeat instruction at `ip` doesn't
+    /// need to do another one.
+    ///
+    /// Once the minimum number of repetitions is reached, a thread can do
+    /// everything that a thread with a higher count can do. So, if some other
+    /// thread with a higher priority and a lower (or equal) count is already
+    /// doing another iteration, the current one is redundant. This is what
+    /// keeps the number of threads low in regexps like
+    /// `/a+[a-z]{0,1000}b/`, where every `a` starts the second repetition
+    /// again.
+    fn is_redundant(&mut self, ip: u32, rep_count: u32, min: u32) -> bool {
+        if rep_count < min {
+            return false;
+        }
+        match self.repeats.iter_mut().find(|(i, _)| *i == ip) {
+            Some((_, lowest)) if *lowest <= rep_count => return true,
+            Some((_, lowest)) => *lowest = rep_count,
+            None => self.repeats.push((ip, rep_count)),
+        }
+        false
+    }
+
+    /// Returns true if the split was already executed by a thread with the
+    /// same repetition count.
+    ///
+    /// The splits in the body of a repetition can be executed twice while
+    /// computing a closure, the second time after going back to the start of
+    /// the body with a higher count.
+    #[inline(always)]
+    pub fn executed(&mut self, split_id: SplitId, rep_count: u32) -> bool {
+        if rep_count != self.rep_count {
+            self.clear_splits();
+            self.rep_count = rep_count;
+        }
         let idx = usize::from(split_id);
         let word_idx = idx >> 6;
         let mask = 1u64 << (idx & 63);
@@ -426,6 +505,14 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
     state: &mut EpsilonClosureState,
     closure: &mut Vec<Thread>,
 ) {
+    // The first thread in a new closure.
+    if closure.is_empty() {
+        state.repeats.clear();
+        if !state.seen.is_empty() {
+            state.seen.clear();
+        }
+    }
+
     state.threads.push((start.location().try_into().unwrap(), rep_count));
 
     // Normalize neighboring bytes into input text order `(left, right)` once
@@ -457,6 +544,11 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
         ip.wrapping_add_signed(offset.into())
     };
 
+    // The body of a repetition consumes at least one byte, so a repeat
+    // instruction is always reached with the same count here. If there is more
+    // than one path to it, like in `/(ab?c?){11,15}/`, only the first matters.
+    let mut repeat_executed = false;
+
     while let Some((ip, mut rep_count)) = state.threads.pop() {
         let (instr, instr_size) = InstrParser::decode_instr(
             unsafe { code.get_unchecked(ip as usize..) },
@@ -471,24 +563,22 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
             | Instr::ClassBitmap(_)
             | Instr::ClassRanges(_)
             | Instr::Match => {
-                if !closure.iter().any(|(i, _)| *i == ip) {
-                    closure.push((ip, rep_count));
-                }
+                state.add_thread(closure, (ip, rep_count));
             }
             Instr::SplitA(id, offset) => {
-                if !state.executed(id) {
+                if !state.executed(id, rep_count) {
                     state.threads.push((apply_offset(ip, offset), rep_count));
                     state.threads.push((ip + instr_size as u32, rep_count));
                 }
             }
             Instr::SplitB(id, offset) => {
-                if !state.executed(id) {
+                if !state.executed(id, rep_count) {
                     state.threads.push((ip + instr_size as u32, rep_count));
                     state.threads.push((apply_offset(ip, offset), rep_count));
                 }
             }
             Instr::SplitN(split) => {
-                if !state.executed(split.id()) {
+                if !state.executed(split.id(), rep_count) {
                     for offset in split.offsets().rev() {
                         state
                             .threads
@@ -496,19 +586,36 @@ pub(crate) fn epsilon_closure<C: CodeLoc>(
                     }
                 }
             }
+            Instr::RepeatGreedy { .. } | Instr::RepeatNonGreedy { .. }
+                if mem::replace(&mut repeat_executed, true) => {}
             Instr::RepeatGreedy { offset, min, max } => {
                 rep_count += 1;
                 if rep_count >= min {
                     state.threads.push((ip + instr_size as u32, 0));
                 }
-                if rep_count < max {
+                if rep_count < max && !state.is_redundant(ip, rep_count, min) {
                     state.threads.push((apply_offset(ip, offset), rep_count));
                 }
             }
             Instr::RepeatNonGreedy { offset, min, max } => {
                 rep_count += 1;
-                if rep_count < max {
-                    state.threads.push((apply_offset(ip, offset), rep_count));
+                if rep_count < max && !state.is_redundant(ip, rep_count, min) {
+                    let start = apply_offset(ip, offset);
+                    // The current thread can do the same as a thread with a
+                    // higher count, and in the same order. If that thread is
+                    // the last one it can be replaced, as there are no other
+                    // threads with a priority between the two. The threads
+                    // that leave the repetition here are not an exception,
+                    // they were already added when the other thread left it.
+                    if rep_count >= min
+                        && let Some(last) = closure.last().copied()
+                        && last.0 == start
+                        && last.1 > rep_count
+                    {
+                        closure.pop();
+                        state.seen.remove(&last);
+                    }
+                    state.threads.push((start, rep_count));
                 }
                 if rep_count >= min {
                     state.threads.push((ip + instr_size as u32, 0));
@@ -565,8 +672,8 @@ mod tests {
                 .collect();
 
         for &id in &ids {
-            assert!(!state.executed(id));
-            assert!(state.executed(id));
+            assert!(!state.executed(id, 0));
+            assert!(state.executed(id, 0));
         }
 
         state.clear_splits();
@@ -574,7 +681,7 @@ mod tests {
         assert!(state.executed_splits.iter().all(|&w| w == 0));
 
         for &id in &ids {
-            assert!(!state.executed(id));
+            assert!(!state.executed(id, 0));
         }
     }
 }
