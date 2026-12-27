@@ -233,14 +233,12 @@ impl<'a> Dotnet<'a> {
     pub fn get_user_types(&self) -> impl Iterator<Item = &Class<'a>> {
         self.user_types
             .get_or_init(|| self.parse_user_types())
-            .as_slice()
             .iter()
     }
 
     pub fn get_user_strings(&self) -> impl Iterator<Item = &&[u8]> {
         self.user_strings
             .get_or_init(|| self.parse_user_strings())
-            .as_slice()
             .iter()
     }
 
