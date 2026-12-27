@@ -142,6 +142,9 @@ impl TryFrom<f32> for Variable {
     }
 }
 
+// `TryFrom` is what allows passing a `&str` where a value that implements
+// `TryInto<Variable>` is expected, `FromStr` is not an alternative.
+#[allow(clippy::try_from_instead_of_from_str)]
 impl TryFrom<&str> for Variable {
     type Error = VariableError;
     fn try_from(value: &str) -> Result<Self, Self::Error> {
