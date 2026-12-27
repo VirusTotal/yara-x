@@ -2106,6 +2106,60 @@ fn regexp_patterns_2() {
         }"#,
         b"aaaaaab"
     );
+    // The second repetition can start at different offsets, so there are
+    // threads at the same instruction with different repetition counts
+    // (issue #968).
+    pattern_match!(
+        r#"/<(xyzc,){2,4}?.{0,20}?tail/s"#,
+        b"<xyzc,xyzc,xyzc,qqqqqqqqqqqqqqqqqqqqtail",
+        b"<xyzc,xyzc,xyzc,qqqqqqqqqqqqqqqqqqqqtail"
+    );
+    pattern_match!(
+        r#"/baa{3,}(a.){3,20}cd/"#,
+        b"baaaaaaaaaaxaxcd",
+        b"baaaaaaaaaaxaxcd"
+    );
+    pattern_match!(
+        r#"/foo[a-c]{5,7}[a-z]{11,12}bar/"#,
+        b"fooaaaaaaaaaaaaaaaaabar",
+        b"fooaaaaaaaaaaaaaaaaabar"
+    );
+    // The match with the highest priority must be the one that is reported.
+    pattern_match!(
+        r#"/foo[a-z]+?[a-z]{1,30}?[a-z]{12}?bar/"#,
+        b"fooaaaaaaaaaaaaaaaaaaaabaraaaaaaaaaaaaabar",
+        b"fooaaaaaaaaaaaaaaaaaaaabar"
+    );
+    // More threads than the ones that are searched linearly.
+    let data = format!("foo{}!!", "a".repeat(150));
+    let data = data.as_bytes();
+    pattern_match!("/foo[a-z]+[a-z]{100,200}!!/", data, data);
+    pattern_match!("/foo[a-z]+?[a-z]{100,200}?!!/", data, data);
+    pattern_match!("/foo[a-z]+?([a-z][a-z]){50,200}?!!/", data, data);
+    pattern_false!("/foo[a-z]+[a-z]{150,200}!!/", data);
+    pattern_false!("/foo[a-z]+?([a-z][a-z]){75,200}?!!/", data);
+    // The body of the repetition ends with another repetition, or contains a
+    // nested one.
+    pattern_match!(
+        r#"/x((a|bc)+){11,15}y/"#,
+        b"xaaaaaaaaaaaabcy",
+        b"xaaaaaaaaaaaabcy"
+    );
+    pattern_match!(
+        r#"/xq((a?b)+){10,15}/"#,
+        b"xqabababababababababababyaby",
+        b"xqababababababababababab"
+    );
+    pattern_match!(
+        r#"/x(((ab){11,12})?c){11,12}y/"#,
+        b"xcccccabababababababababababccccccy",
+        b"xcccccabababababababababababccccccy"
+    );
+    pattern_match!(
+        r#"/foo[a-c]{5,7}[a-z]{11,12}bar/ wide"#,
+        b"f\0o\0o\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0b\0a\0r\0",
+        b"f\0o\0o\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0b\0a\0r\0"
+    );
     pattern_match!(r#"/abcd.{9}e/s"#, b"abcdxxxxxxxxxe", b"abcdxxxxxxxxxe");
     pattern_match!(r#"/abc.{0,3}def/s"#, b"abcdef", b"abcdef");
     pattern_match!(r#"/ab.{0,3}cdef/s"#, b"abcdef", b"abcdef");

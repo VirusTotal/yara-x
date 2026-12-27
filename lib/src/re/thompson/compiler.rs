@@ -830,7 +830,10 @@ impl Compiler {
             return Ok(());
         }
 
-        let nested_rep = self.repeats.last().cloned().unwrap_or(false);
+        // There's a single repetition count per thread, so the REPEAT
+        // instructions can't be used inside another one, even if there are
+        // other repetitions in between, like in `((a{0,20})?b){0,20}`.
+        let nested_rep = self.repeats.contains(&true);
         // `REPEAT_GREEDY` and `REPEAT_NON_GREEDY` jump back to the same
         // instruction offsets (and `SplitId`s) across iterations, so they can
         // only be used when `rep.sub` is guaranteed to consume at least one
