@@ -211,3 +211,31 @@ fn format_unicode_whitespace() {
         assert!(str::from_utf8(&output).unwrap().contains(ws));
     }
 }
+
+#[test]
+fn format_comment_before_condition_is_stable() {
+    let input = "rule test { condition: /* comment */ true }\n";
+
+    for (formatter, expected) in [
+        (
+            Formatter::new(),
+            "rule test {\n  condition:\n    /* comment */ true\n}\n",
+        ),
+        (
+            Formatter::new().empty_line_after_section_header(true),
+            "rule test {\n  condition:\n\n    /* comment */ true\n}\n",
+        ),
+    ] {
+        let mut first = Vec::new();
+        formatter.format(input.as_bytes(), &mut first).expect("format failed");
+        assert_eq!(str::from_utf8(&first).unwrap(), expected);
+
+        // Formatting the output again must not change it.
+        let mut second = Vec::new();
+        let changed = formatter
+            .format(first.as_slice(), &mut second)
+            .expect("format failed");
+        assert_eq!(str::from_utf8(&second).unwrap(), expected);
+        assert!(!changed);
+    }
+}
