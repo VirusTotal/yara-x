@@ -486,6 +486,35 @@ impl Formatter {
             processor::actions::drop,
         );
 
+        // Handle head comments at the start of the condition as inline comments.
+        // The code `condition: /* comment */ true` is formatted by moving both
+        // the inline comment and the expression to the next line, where the
+        // comment becomes a head comment. If it was handled as such, formatting
+        // the result again would insert a newline after the comment.
+        let tokens = processor::Processor::new(tokens)
+            .set_passthrough(*CONTROL)
+            // Remove newlines after "condition:", they are added back later.
+            .add_rule(
+                |ctx| {
+                    ctx.token(-2).eq(&Keyword(b"condition"))
+                        && ctx.token(-1).eq(&COLON)
+                        && ctx.token(1).is(*NEWLINE)
+                },
+                processor::actions::drop,
+            )
+            .add_rule(
+                |ctx| {
+                    ctx.token(-2).eq(&Keyword(b"condition"))
+                        && ctx.token(-1).eq(&COLON)
+                        && matches!(ctx.token(1), HeadComment(_))
+                },
+                |ctx| {
+                    if let Some(HeadComment(lines)) = ctx.pop_input_token() {
+                        ctx.push_output_token(Some(InlineComment(lines)));
+                    }
+                },
+            );
+
         // Displace tail comments and newlines up with respect to tokens that
         // indicate the start and end of a grammar rule. This effectively moves
         // such comments and newlines to the innermost grammar rule preceding
