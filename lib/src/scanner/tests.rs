@@ -2299,6 +2299,63 @@ fn console_log_borrowed_bufwriter() {
 }
 
 #[test]
+fn shared_pattern_constraints() {
+    let rules = crate::compile(
+        r#"
+        rule both {
+            strings: $a = /foo/
+            condition: $a and filesize >= 6 and uint16(0) == 0x5a4d
+        }
+        rule size_only {
+            strings: $a = /foo/
+            condition: $a and filesize >= 6
+        }
+        rule header_only {
+            strings: $a = /foo/
+            condition: $a and uint16(0) == 0x5a4d
+        }
+        rule neither {
+            strings: $a = /foo/
+            condition: $a
+        }
+        "#,
+    )
+    .unwrap();
+
+    assert_eq!(rules.filesize_bounds().len(), 1);
+    assert_eq!(rules.header_constraints().len(), 1);
+
+    let rules = crate::Rules::deserialize(rules.serialize().unwrap()).unwrap();
+    let mut scanner = Scanner::new(&rules);
+
+    // The first pattern has both constraints, but it must be counted as
+    // disabled only once.
+    for (data, matching, disabled) in [
+        (&b"foo"[..], vec!["neither"], 3),
+        (b"MZfoo", vec!["header_only", "neither"], 2),
+        (b"xxxfoo", vec!["size_only", "neither"], 2),
+        (b"MZ_foo", vec!["both", "size_only", "header_only", "neither"], 0),
+    ] {
+        let results = scanner.scan(data).unwrap();
+        let m = results.matching_rules();
+        assert_eq!(m.map(|r| r.identifier()).collect::<Vec<_>>(), matching);
+        assert_eq!(scanner.ctx().tracker.num_disabled_patterns, disabled);
+    }
+
+    // Block sizes don't constrain filesize. Only the block at offset
+    // zero can rule out patterns based on the header.
+    let mut scanner = crate::blocks::Scanner::new(&rules);
+    scanner.scan(0, b"MZ").unwrap();
+    scanner.scan(2, b"foo").unwrap();
+    let results = scanner.finish().unwrap();
+    assert_eq!(results.scanner.ctx().tracker.num_disabled_patterns, 0);
+
+    scanner.scan(0, b"M").unwrap();
+    let results = scanner.finish().unwrap();
+    assert_eq!(results.scanner.ctx().tracker.num_disabled_patterns, 2);
+}
+
+#[test]
 fn disabled_patterns_reset_and_ac_early_exit() {
     // 1. Teddy path: fast_scan disables all patterns early, and subsequent
     //    scans properly reset `disabled_patterns` and `num_disabled_patterns`.
