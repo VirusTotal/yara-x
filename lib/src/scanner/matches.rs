@@ -1,7 +1,7 @@
 use std::collections::hash_map::Entry;
 use std::ops::{Range, RangeInclusive};
 
-use core::slice::{Iter, IterMut};
+use core::slice::Iter;
 use rustc_hash::FxHashMap;
 
 use crate::compiler::PatternId;
@@ -264,17 +264,42 @@ impl<'a> IntoIterator for &'a MatchList {
     }
 }
 
-#[derive(Clone)]
-pub struct UnconfirmedMatch {
-    pub range: Range<usize>,
-    pub chain_length: usize,
+/// All the matches of a chained sub-pattern that were found with the same
+/// atom.
+///
+/// What precedes the atom and what follows it are matched independently, so
+/// any of the starts can be combined with any of the ends. Both lists are kept
+/// instead of one match per combination, because the number of combinations
+/// is quadratic for something like `/(abc)+/`.
+pub(crate) struct UnconfirmedMatch {
+    first_start: usize,
+    first_end: usize,
+    num_starts: u32,
+    num_ends: u32,
+    pub chain_length: u32,
+}
+
+impl UnconfirmedMatch {
+    /// Where the starts of this match are in [`UnconfirmedMatches::starts`].
+    #[inline]
+    pub fn starts(&self) -> Range<usize> {
+        self.first_start..self.first_start + self.num_starts as usize
+    }
+
+    /// Where the ends of this match are in [`UnconfirmedMatches::ends`].
+    #[inline]
+    pub fn ends(&self) -> Range<usize> {
+        self.first_end..self.first_end + self.num_ends as usize
+    }
 }
 
 /// Collection of unconfirmed matches for a chained sub-pattern, along with
-/// the minimum and maximum `range.end` offsets across all stored matches for
+/// the minimum and maximum end offsets across all stored matches for
 /// O(1) distance pre-filtering.
 pub(crate) struct UnconfirmedMatches {
-    matches: Vec<UnconfirmedMatch>,
+    pub matches: Vec<UnconfirmedMatch>,
+    pub starts: Vec<usize>,
+    pub ends: Vec<usize>,
     min_end: usize,
     max_end: usize,
 }
@@ -282,16 +307,32 @@ pub(crate) struct UnconfirmedMatches {
 impl Default for UnconfirmedMatches {
     #[inline]
     fn default() -> Self {
-        Self { matches: Vec::new(), min_end: usize::MAX, max_end: 0 }
+        Self {
+            matches: Vec::new(),
+            starts: Vec::new(),
+            ends: Vec::new(),
+            min_end: usize::MAX,
+            max_end: 0,
+        }
     }
 }
 
 impl UnconfirmedMatches {
     #[inline]
-    pub fn push(&mut self, m: UnconfirmedMatch) {
-        self.min_end = self.min_end.min(m.range.end);
-        self.max_end = self.max_end.max(m.range.end);
-        self.matches.push(m);
+    pub fn push(&mut self, starts: &[usize], ends: &[usize]) {
+        for end in ends {
+            self.min_end = self.min_end.min(*end);
+            self.max_end = self.max_end.max(*end);
+        }
+        self.matches.push(UnconfirmedMatch {
+            first_start: self.starts.len(),
+            first_end: self.ends.len(),
+            num_starts: starts.len() as u32,
+            num_ends: ends.len() as u32,
+            chain_length: 0,
+        });
+        self.starts.extend_from_slice(starts);
+        self.ends.extend_from_slice(ends);
     }
 
     #[cfg(feature = "logging")]
@@ -300,16 +341,11 @@ impl UnconfirmedMatches {
         self.matches.len()
     }
 
-    #[inline]
-    pub fn iter_mut(&mut self) -> IterMut<'_, UnconfirmedMatch> {
-        self.matches.iter_mut()
-    }
-
     /// Returns true if any stored match ends within `gap` bytes before some
     /// offset in `start_range`.
     ///
     /// Let `start_range` be `min_start..=max_start`. For a stored match `m`
-    /// ending at `end = m.range.end`, the valid start offsets for the next
+    /// ending at `end`, the valid start offsets for the next
     /// sub-pattern in the chain form the interval `[end + gap_min, +inf)`
     /// ([`ChainedPatternGap::Unbounded`]) or `[end + gap_min, end + gap_max]`
     /// ([`ChainedPatternGap::Bounded`]). `start_range` contains a valid offset
@@ -339,7 +375,7 @@ impl UnconfirmedMatches {
     ///   (including the common single-match case). Only when multiple matches
     ///   have distinct `end` offsets and `start_range` falls inside their
     ///   combined envelope—where it might still land in an uncovered "hole"
-    ///   between two widely separated matches—does this scan `self.matches`
+    ///   between two widely separated matches—does this scan `self.ends`
     ///   (in reverse order, since recent matches are closest during a
     ///   left-to-right scan).
     #[inline]
@@ -359,9 +395,9 @@ impl UnconfirmedMatches {
         match gap {
             ChainedPatternGap::Unbounded(range) => {
                 let gap_min = range.start as usize;
-                // Because `self.min_end` is the exact `range.end` of at least
+                // Because `self.min_end` is the exact end of at least
                 // one stored match, a start offset in `min_start..=max_start`
-                // can satisfy `start >= m.range.end + gap_min` if and only if
+                // can satisfy `start >= end + gap_min` if and only if
                 // `max_start` satisfies it for `self.min_end`.
                 max_start
                     .checked_sub(self.min_end)
@@ -398,28 +434,15 @@ impl UnconfirmedMatches {
                 }
 
                 // Check recent matches first, as nearby head matches during a
-                // left-to-right scan sit at the end of `self.matches`.
-                self.matches.iter().rev().any(|m| {
-                    max_start.checked_sub(m.range.end).is_some_and(
-                        |max_actual_gap| {
-                            max_actual_gap >= gap_min
-                                && min_start.saturating_sub(m.range.end)
-                                    <= gap_max
-                        },
-                    )
+                // left-to-right scan sit at the end of `self.ends`.
+                self.ends.iter().rev().any(|end| {
+                    max_start.checked_sub(*end).is_some_and(|max_actual_gap| {
+                        max_actual_gap >= gap_min
+                            && min_start.saturating_sub(*end) <= gap_max
+                    })
                 })
             }
         }
-    }
-}
-
-impl<'a> IntoIterator for &'a mut UnconfirmedMatches {
-    type Item = &'a mut UnconfirmedMatch;
-    type IntoIter = IterMut<'a, UnconfirmedMatch>;
-
-    #[inline]
-    fn into_iter(self) -> Self::IntoIter {
-        self.matches.iter_mut()
     }
 }
 
@@ -680,7 +703,7 @@ mod test {
     #[test]
     fn unconfirmed_matches_gap_lookup() {
         use crate::re::hir::ChainedPatternGap;
-        use crate::scanner::matches::{UnconfirmedMatch, UnconfirmedMatches};
+        use crate::scanner::matches::UnconfirmedMatches;
 
         let bounded = ChainedPatternGap::Bounded(5..=10);
         let unbounded = ChainedPatternGap::Unbounded(5..);
@@ -691,7 +714,7 @@ mod test {
         assert!(!um.has_match_within_gap(usize::MAX..=usize::MAX, &unbounded));
 
         // Single match ending at 20 (`min_end == max_end` fast path).
-        um.push(UnconfirmedMatch { range: 10..20, chain_length: 0 });
+        um.push(&[10], &[20]);
         assert!(!um.has_match_within_gap(15..=24, &bounded));
         assert!(um.has_match_within_gap(15..=25, &bounded));
         assert!(um.has_match_within_gap(30..=30, &bounded));
@@ -704,12 +727,21 @@ mod test {
         // Non-monotonic `range.end`: push a long match `22..100` followed by a
         // shorter match `25..30`. A tail at `105` must still match `22..100`
         // (`105 - 100 == 5` in `5..=10`), while a gap hole `40..=90` must fail.
-        um.push(UnconfirmedMatch { range: 22..100, chain_length: 0 });
-        um.push(UnconfirmedMatch { range: 25..30, chain_length: 0 });
+        um.push(&[22], &[100]);
+        um.push(&[25], &[30]);
         assert!(!um.has_match_within_gap(41..=94, &bounded));
         assert!(um.has_match_within_gap(105..=105, &bounded));
         assert!(um.has_match_within_gap(90..=105, &bounded));
         assert!(!um.has_match_within_gap(111..=120, &bounded));
+
+        // A match with multiple ends, any of them can satisfy the gap.
+        um.push(&[200, 201], &[210, 300]);
+        assert!(um.has_match_within_gap(215..=215, &bounded));
+        assert!(!um.has_match_within_gap(221..=304, &bounded));
+        assert!(um.has_match_within_gap(310..=310, &bounded));
+
+        assert_eq!(um.starts[um.matches[3].starts()], [200, 201]);
+        assert_eq!(um.ends[um.matches[3].ends()], [210, 300]);
 
         // Large u32::MAX gap bounds do not overflow `usize`.
         let max_gap = ChainedPatternGap::Bounded(u32::MAX..=u32::MAX);

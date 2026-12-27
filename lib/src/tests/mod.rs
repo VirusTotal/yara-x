@@ -2680,6 +2680,20 @@ fn regexp_patterns_6() {
         data.as_bytes(),
         data.as_bytes()
     );
+
+    // Each piece has lots of possible starts and ends, the combinations of
+    // both don't fit in memory (issue #969).
+    let data = format!("{0}-{0}END", "abc".repeat(2000));
+    let data = data.as_bytes();
+    pattern_match!(r"/(abc)+.{0,300}END/s", data, &data[6001..]);
+    pattern_match!(r"/(abc)+?.{0,300}?END/s", data, &data[6001..]);
+    pattern_true!(r"/(abc)+.{0,300}-(abc)+.*END/s", data);
+    let wide: Vec<u8> = data.iter().flat_map(|b| [*b, 0]).collect();
+    pattern_match!(
+        r"/(abc)+.{0,300}END/s wide fullword",
+        &wide,
+        &wide[12002..]
+    );
 }
 
 #[test]
