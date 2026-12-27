@@ -33,8 +33,7 @@ use crate::re::thompson::PikeVM;
 #[cfg(feature = "rules-profiling")]
 use crate::scanner::ProfilingData;
 use crate::scanner::matches::{
-    AddResult, Match, MatchList, PatternMatches, UnconfirmedMatch,
-    UnconfirmedMatches,
+    AddResult, Match, MatchList, PatternMatches, UnconfirmedMatches,
 };
 use crate::scanner::{DataSnippets, ScanError, ScannedData};
 use crate::scanner::{HEARTBEAT_COUNTER, INIT_HEARTBEAT};
@@ -1033,8 +1032,20 @@ impl ScanContext<'_, '_> {
                     _ => {}
                 };
             }
-            SubPattern::Regexp { flags, .. }
-            | SubPattern::RegexpChainHead { flags, .. } => verify_regexp(
+            SubPattern::RegexpChainHead { flags } => {
+                verify_chained_regexp(
+                    &mut self.vm,
+                    &mut self.tracker,
+                    sub_pattern_id,
+                    scanned_data,
+                    base,
+                    atom_pos,
+                    atom,
+                    *flags,
+                    |_, _| true,
+                );
+            }
+            SubPattern::Regexp { flags, .. } => verify_regexp(
                 &mut self.vm,
                 scanned_data,
                 atom_pos,
@@ -1076,12 +1087,33 @@ impl ScanContext<'_, '_> {
                     max_start
                 };
 
-                if within_valid_distance_range(
+                if !within_valid_distance_range(
                     &self.tracker,
                     *chained_to,
                     min_start..=max_start,
                     gap,
                 ) {
+                    // There's nothing this match can be chained to.
+                } else if !flags.contains(SubPatternFlags::LastInChain) {
+                    verify_chained_regexp(
+                        &mut self.vm,
+                        &mut self.tracker,
+                        sub_pattern_id,
+                        scanned_data,
+                        base,
+                        atom_pos,
+                        atom,
+                        *flags,
+                        |tracker, start| {
+                            within_valid_distance(
+                                tracker,
+                                *chained_to,
+                                start,
+                                gap,
+                            )
+                        },
+                    );
+                } else {
                     verify_regexp(
                         &mut self.vm,
                         scanned_data,
@@ -1626,7 +1658,7 @@ fn verify_chain_of_matches(
     // 1 for `S_{k-1}` itself. Matches at `chained_to` are eligible iff their
     // `chain_length <= current_chain_length`, and are promoted to
     // `current_chain_length + 1` once linked.
-    let mut current_chain_length = 1usize;
+    let mut current_chain_length = 1u32;
 
     // Copy the deadline out of `tracker` so it can be checked while holding a
     // mutable borrow on `tracker.unconfirmed_matches`.
@@ -1681,7 +1713,7 @@ fn verify_chain_of_matches(
             _ => unreachable!(),
         };
 
-        let Some(unconfirmed_matches) =
+        let Some(UnconfirmedMatches { matches, starts, ends, .. }) =
             tracker.unconfirmed_matches.get_mut(&chained_to)
         else {
             break;
@@ -1710,7 +1742,7 @@ fn verify_chain_of_matches(
 
         next_starts.clear();
 
-        for (idx, m) in unconfirmed_matches.iter_mut().enumerate() {
+        for (idx, m) in matches.iter_mut().enumerate() {
             // Poll the deadline every 1,024 entries so a huge unconfirmed
             // match list cannot run past the timeout.
             if (idx & 0x3ff) == 0
@@ -1725,40 +1757,40 @@ fn verify_chain_of_matches(
                 continue;
             }
 
-            // Test whether `m` (ending at `m.range.end`) can connect to at
-            // least one start offset `s` in `current_starts` within `gap`.
-            // All arithmetic is overflow-safe and rejects `s < m.range.end`.
-            let matches_gap = match gap {
+            // Test whether `m` can connect to at least one start offset `s` in
+            // `current_starts` within `gap`. All arithmetic is overflow-safe
+            // and rejects any `s` that is before the end of `m`.
+            let matches_gap = ends[m.ends()].iter().any(|end| match gap {
                 ChainedPatternGap::Unbounded(_) => max_start
-                    .checked_sub(m.range.end)
+                    .checked_sub(*end)
                     .is_some_and(|d| gap.contains(d)),
                 // Single-start fast path (all 2-piece chains and the first hop
                 // from `tail_match`): check the sole offset directly.
                 ChainedPatternGap::Bounded(_) if current_starts.len() == 1 => {
                     current_starts[0]
-                        .checked_sub(m.range.end)
+                        .checked_sub(*end)
                         .is_some_and(|d| gap.contains(d))
                 }
                 ChainedPatternGap::Bounded(range) => {
                     let gap_min = *range.start() as usize;
                     let gap_max = *range.end() as usize;
                     // Find the smallest `s` in sorted `current_starts` with
-                    // `s >= m.range.end + gap_min`. A valid `s` exists in
+                    // `s >= end + gap_min`. A valid `s` exists in
                     // `[end + gap_min, end + gap_max]` iff that smallest `s`
                     // satisfies `s - end <= gap_max` (which cannot underflow
                     // because `s >= end + gap_min >= end`).
-                    m.range.end.checked_add(gap_min).is_some_and(|lo| {
+                    end.checked_add(gap_min).is_some_and(|lo| {
                         let pos = current_starts.partition_point(|&s| s < lo);
                         current_starts
                             .get(pos)
-                            .is_some_and(|&s| s - m.range.end <= gap_max)
+                            .is_some_and(|&s| s - end <= gap_max)
                     })
                 }
-            };
+            });
 
             if matches_gap {
                 m.chain_length = current_chain_length + 1;
-                next_starts.push(m.range.start);
+                next_starts.extend_from_slice(&starts[m.starts()]);
             }
         }
 
@@ -1809,7 +1841,10 @@ fn verify_chain_of_matches(
         if let Some(unconfirmed_matches) =
             tracker.unconfirmed_matches.get_mut(&id)
         {
-            unconfirmed_matches.iter_mut().for_each(|m| m.chain_length = 0);
+            unconfirmed_matches
+                .matches
+                .iter_mut()
+                .for_each(|m| m.chain_length = 0);
         }
         let (_, sub_pattern) = tracker.compiled_rules.get_sub_pattern(id);
         next_pattern_id = sub_pattern.chained_to();
@@ -1818,12 +1853,6 @@ fn verify_chain_of_matches(
 
 /// When some `atom` belonging to a regexp is found at `match_start`, verify
 /// that the regexp actually matches.
-///
-/// For standalone regexps and the final piece of a chain (`LastInChain`), only
-/// the highest-priority forward match length is kept. For non-final pieces of
-/// a chained regexp (`Chained` without `LastInChain`), all distinct forward
-/// match lengths are emitted so downstream chain pieces can connect to
-/// whichever end offset satisfies the gap.
 ///
 /// This function can produce multiple matches; `f` is called for every
 /// match found until it returns [`ControlFlow::Break`].
@@ -1835,9 +1864,7 @@ fn verify_regexp(
     flags: SubPatternFlags,
     mut f: impl FnMut(Range<usize>) -> ControlFlow<()>,
 ) {
-    let all_fwd_matches = flags.contains(SubPatternFlags::Chained)
-        && !flags.contains(SubPatternFlags::LastInChain);
-    let mut fwd_match_lens: SmallVec<[usize; 4]> = SmallVec::new();
+    let mut fwd_match_len = None;
     let (bck_data, fwd_data) = scanned_data.split_at(match_start);
 
     // If the atom has some forward code, that's the code that should execute
@@ -1846,55 +1873,108 @@ fn verify_regexp(
     // faster and less general FastVM, or for the slower but more general
     // PikeVM.
     if let Some(fwd_code) = atom.fwd_code() {
+        // Both PikeVM and FastVM respect path priority order (ordered
+        // alternation and greedy/non-greedy jumps), so returning
+        // `ControlFlow::Break(())` selects the winning match in both engines.
         vm.try_match(fwd_code, fwd_data, bck_data, flags, |match_len| {
-            if all_fwd_matches {
-                if fwd_match_lens.last() != Some(&match_len) {
-                    fwd_match_lens.push(match_len);
-                }
-                ControlFlow::Continue(())
-            } else {
-                // Both PikeVM and FastVM respect path priority order (ordered
-                // alternation and greedy/non-greedy jumps), so returning
-                // `ControlFlow::Break(())` selects the winning match in both
-                // engines.
-                if fwd_match_lens.is_empty() {
-                    fwd_match_lens.push(match_len);
-                } else {
-                    fwd_match_lens[0] = match_len;
-                }
-                ControlFlow::Break(())
-            }
+            fwd_match_len = Some(match_len);
+            ControlFlow::Break(())
         });
     } else {
-        fwd_match_lens.push(atom.len());
+        fwd_match_len = Some(atom.len());
     }
 
-    if fwd_match_lens.is_empty() {
+    let Some(fwd_match_len) = fwd_match_len else {
         return;
-    }
+    };
 
     if let Some(bck_code) = atom.bck_code() {
         vm.try_match(bck_code, fwd_data, bck_data, flags, |bck_match_len| {
-            let start = match_start - bck_match_len;
-            for &fwd_match_len in &fwd_match_lens {
-                let range = start..match_start + fwd_match_len;
-                if verify_full_word(scanned_data, &range, flags, None)
-                    && f(range).is_break()
-                {
-                    return ControlFlow::Break(());
-                }
+            let range =
+                match_start - bck_match_len..match_start + fwd_match_len;
+            if verify_full_word(scanned_data, &range, flags, None) {
+                f(range)
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+    } else {
+        let range = match_start..match_start + fwd_match_len;
+        if verify_full_word(scanned_data, &range, flags, None) {
+            let _ = f(range);
+        }
+    }
+}
+
+/// Like [`verify_regexp`], but for the pieces of a chained regexp that are
+/// not the last one.
+///
+/// In these pieces the end of the match is not necessarily the one with the
+/// highest priority. Any of the possible ends is good if the next piece is
+/// found within the gap that follows it, so all of them are tracked. For the
+/// same reason `is_valid_start`, which receives the offset where a match
+/// starts, decides whether the match can be chained to the previous piece.
+#[allow(clippy::too_many_arguments)]
+fn verify_chained_regexp(
+    vm: &mut VM,
+    tracker: &mut MatchTracker,
+    sub_pattern_id: SubPatternId,
+    scanned_data: &[u8],
+    base: usize,
+    match_start: usize,
+    atom: &SubPatternAtom,
+    flags: SubPatternFlags,
+    is_valid_start: impl Fn(&MatchTracker, usize) -> bool,
+) {
+    let mut starts: SmallVec<[usize; 8]> = SmallVec::new();
+    let mut ends: SmallVec<[usize; 8]> = SmallVec::new();
+
+    let atom_offset = base + match_start;
+    let (bck_data, fwd_data) = scanned_data.split_at(match_start);
+
+    if let Some(fwd_code) = atom.fwd_code() {
+        vm.try_match(fwd_code, fwd_data, bck_data, flags, |match_len| {
+            let end = atom_offset + match_len;
+            if ends.last() != Some(&end) {
+                ends.push(end);
             }
             ControlFlow::Continue(())
         });
     } else {
-        for &fwd_match_len in &fwd_match_lens {
-            let range = match_start..match_start + fwd_match_len;
-            if verify_full_word(scanned_data, &range, flags, None)
-                && f(range).is_break()
-            {
-                break;
-            }
+        ends.push(atom_offset + atom.len());
+    }
+
+    if ends.is_empty() {
+        return;
+    }
+
+    let mut push_start = |match_len| {
+        // The end of the range is irrelevant, only the last piece in the
+        // chain can have the `FullwordRight` flag.
+        let range = match_start - match_len..match_start;
+        let start = atom_offset - match_len;
+        if verify_full_word(scanned_data, &range, flags, None)
+            && is_valid_start(tracker, start)
+        {
+            starts.push(start);
         }
+    };
+
+    if let Some(bck_code) = atom.bck_code() {
+        vm.try_match(bck_code, fwd_data, bck_data, flags, |match_len| {
+            push_start(match_len);
+            if tracker.deadline_reached() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+    } else {
+        push_start(0);
+    }
+
+    if !starts.is_empty() {
+        track_unconfirmed_match(tracker, sub_pattern_id, &starts, &ends);
     }
 }
 
@@ -2169,7 +2249,8 @@ fn handle_sub_pattern_match(
             track_unconfirmed_match(
                 tracker,
                 sub_pattern_id,
-                UnconfirmedMatch { range: match_.range, chain_length: 0 },
+                &[match_.range.start],
+                &[match_.range.end],
             );
         }
         SubPattern::LiteralChainTail { chained_to, gap, flags, .. }
@@ -2191,10 +2272,8 @@ fn handle_sub_pattern_match(
                     track_unconfirmed_match(
                         tracker,
                         sub_pattern_id,
-                        UnconfirmedMatch {
-                            range: match_.range,
-                            chain_length: 0,
-                        },
+                        &[match_.range.start],
+                        &[match_.range.end],
                     );
                 }
             }
@@ -2206,12 +2285,13 @@ fn handle_sub_pattern_match(
 fn track_unconfirmed_match(
     tracker: &mut MatchTracker,
     sub_pattern_id: SubPatternId,
-    unconfirmed_match: UnconfirmedMatch,
+    starts: &[usize],
+    ends: &[usize],
 ) {
     let unconfirmed_matches =
         tracker.unconfirmed_matches.entry(sub_pattern_id).or_default();
 
-    unconfirmed_matches.push(unconfirmed_match);
+    unconfirmed_matches.push(starts, ends);
 
     #[cfg(feature = "logging")]
     if unconfirmed_matches.len() % 100_000 == 0 {
