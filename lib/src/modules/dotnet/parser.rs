@@ -96,7 +96,7 @@ pub struct Dotnet<'a> {
     type_specs: Vec<BlobIndex>,
     /// MemberRef table.
     member_refs: Vec<MemberRef>,
-    /// InterfaceImpl table.
+    /// InterfaceImpl table, sorted by `class`.
     interface_impls: Vec<InterfaceImpl>,
     /// FieldRVA table.
     field_rvas: Vec<u32>,
@@ -122,7 +122,7 @@ pub struct Dotnet<'a> {
     /// index of its enclosing type from the first non-self-referential row in
     /// `nested_classes`.
     enclosing_classes: OnceCell<Vec<Option<usize>>>,
-    /// GenericParam table.
+    /// GenericParam table, sorted by `owner.index`.
     generic_params: Vec<GenericParam<'a>>,
     /// Param table.
     params: Vec<Param<'a>>,
@@ -548,6 +548,15 @@ impl<'a> Dotnet<'a> {
             Table::InterfaceImpl,
         )(remainder)?;
 
+        // According to ECMA-335 this table must be sorted by class, but that's
+        // not always the case in corrupted or obfuscated files. The sort must
+        // be stable for keeping the interfaces of each class in table order.
+        // It is skipped when possible because it allocates a buffer even if
+        // the table is already sorted.
+        if !self.interface_impls.is_sorted_by_key(|i| i.class) {
+            self.interface_impls.sort_by_key(|i| i.class);
+        }
+
         (remainder, self.member_refs) = self
             .parse_table(self.parse_member_ref_row(), Table::MemberRef)(
             remainder,
@@ -700,6 +709,12 @@ impl<'a> Dotnet<'a> {
             .parse_table(self.parse_generic_param_row(), Table::GenericParam)(
             remainder,
         )?;
+
+        // This table must be sorted by owner. See the comment about the
+        // InterfaceImpl table above.
+        if !self.generic_params.is_sorted_by_key(|p| p.owner.index) {
+            self.generic_params.sort_by_key(|p| p.owner.index);
+        }
 
         (remainder, _) = self
             .skip_table(self.parse_method_spec_row(), Table::MethodSpec)(
@@ -869,6 +884,23 @@ impl<'a> Dotnet<'a> {
         self.iter_user_types().collect()
     }
 
+    /// Returns the names of the generic parameters that belong to the row
+    /// `idx` in `table`, which must be either `TypeDef` or `MethodDef`.
+    ///
+    /// `generic_params` is sorted by the owner's index, but a type and a
+    /// method can have the same index, so the owner's table must be checked
+    /// too.
+    fn generic_params_for(&self, table: Table, idx: usize) -> Vec<&'a str> {
+        let start =
+            self.generic_params.partition_point(|p| p.owner.index < idx);
+        self.generic_params[start..]
+            .iter()
+            .take_while(|p| p.owner.index == idx)
+            .filter(|p| p.owner.table == table)
+            .filter_map(|p| p.name)
+            .collect()
+    }
+
     fn iter_user_types(&self) -> impl Iterator<Item = Class<'a>> + '_ {
         let mut highest_method_list = 0;
         let mut remaining_sig_bytes = Self::MAX_METHOD_SIG_BYTES;
@@ -880,19 +912,8 @@ impl<'a> Dotnet<'a> {
                 return None;
             }
 
-            let generic_class_params: Vec<_> = self
-                .generic_params
-                .iter()
-                .filter_map(|param| {
-                    if param.owner.table == Table::TypeDef
-                        && param.owner.index == idx
-                    {
-                        param.name
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let generic_class_params =
+                self.generic_params_for(Table::TypeDef, idx);
 
             // The methods belonging to this type in the MethodDef table go
             // from the index specified by `method_list` to the index specified
@@ -965,9 +986,13 @@ impl<'a> Dotnet<'a> {
 
             // For every interface implemented by the current class, add its
             // full name to `base_types`.
-            base_types.extend(self.interface_impls.iter().filter_map(
-                |interface_impl| {
-                    if interface_impl.class == idx {
+            let start =
+                self.interface_impls.partition_point(|i| i.class < idx);
+            base_types.extend(
+                self.interface_impls[start..]
+                    .iter()
+                    .take_while(|interface_impl| interface_impl.class == idx)
+                    .filter_map(|interface_impl| {
                         depth = 0;
                         self.type_def_or_ref_fullname(
                             &interface_impl.interface,
@@ -975,11 +1000,8 @@ impl<'a> Dotnet<'a> {
                             generic_class_params.as_slice(),
                             &[],
                         )
-                    } else {
-                        None
-                    }
-                },
-            ));
+                    }),
+            );
 
             Some(Class {
                 full_name: self.type_full_name(idx),
@@ -1021,19 +1043,8 @@ impl<'a> Dotnet<'a> {
             .parse(remainder)
             .ok()?;
 
-        let generic_method_params: Vec<_> = self
-            .generic_params
-            .iter()
-            .filter_map(|param| {
-                if param.owner.table == Table::MethodDef
-                    && param.owner.index == method_def_idx
-                {
-                    param.name
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let generic_method_params =
+            self.generic_params_for(Table::MethodDef, method_def_idx);
 
         let mut return_type = BoundedString::new(Self::MAX_TYPE_NAME_LEN);
         let mut depth = 0;
@@ -3533,6 +3544,76 @@ mod test {
             Some("Ns.Outer.Mid.Inner")
         );
         assert_eq!(dotnet.type_full_name(3).as_deref(), Some("Unlinked"));
+    }
+
+    #[test]
+    fn unsorted_generic_params_and_interfaces() {
+        let mut data = b"\0C\0I\0J\0M\0T\0U\0S\0R\0V\0Base\0Ns\0".to_vec();
+        let offset = data.len() as u32;
+        // M returns the second class parameter and takes the second
+        // method parameter as its only argument.
+        data.extend([7, 0x10, 2, 1, Type::Var as u8, 1, Type::MVar as u8, 1]);
+
+        // Reserved, version and heap sizes.
+        let mut tables = vec![0; 8];
+        let valid = (1u64 << Table::TypeRef as u8)
+            | (1 << Table::TypeDef as u8)
+            | (1 << Table::MethodDef as u8)
+            | (1 << Table::InterfaceImpl as u8)
+            | (1 << Table::GenericParam as u8);
+        tables.extend(valid.to_le_bytes());
+        // Claim the tables are sorted, even though they aren't.
+        tables.extend(valid.to_le_bytes());
+        for n in [1u32, 3, 1, 5, 9] {
+            tables.extend(n.to_le_bytes());
+        }
+        for word in [
+            0u16, 19, 24, // TypeRef Ns.Base
+            1, 0, 1, 0, 5, 1, 1, // TypeDef C
+            1, 0, 3, 0, 5, 1, 2, // TypeDef I
+            1, 0, 5, 0, 5, 1, 2, // TypeDef J
+            0, 0, 0, 6, 7, 0, 1, // MethodDef M
+            // InterfaceImpl rows (class, interface).
+            1, 12, // C implements J
+            2, 12, // I implements J
+            65535, 8, // invalid class
+            1, 12, // duplicate
+            1, 8, // C implements I
+            // GenericParam rows (number, flags, owner, name).
+            1, 0, 2, 9, // T belongs to C
+            1, 0, 3, 11, // U belongs to M
+            0, 0, 4, 17, // V belongs to I
+            2, 0, 2, 65535, // missing name
+            0, 0, 65535, 9, // invalid owner
+            0, 0, 3, 65535, // missing name
+            0, 0, 2, 13, // S belongs to C
+            0, 0, 3, 15, // R belongs to M
+            0, 0, 2, 13, // duplicate
+        ] {
+            tables.extend(word.to_le_bytes());
+        }
+
+        let mut dotnet = Dotnet {
+            data: &data,
+            stream_headers: vec![
+                StreamHeader { offset: 0, size: offset, name: b"#Strings" },
+                StreamHeader { offset, size: 8, name: b"#Blob" },
+            ],
+            strings_stream: Some(0),
+            blob_stream: Some(1),
+            ..Default::default()
+        };
+        dotnet.parse_tilde_stream(&tables).unwrap();
+
+        let classes: Vec<_> = dotnet.iter_user_types().collect();
+        assert_eq!(classes[0].generic_params, ["T", "S", "S"]);
+        assert_eq!(classes[0].base_types, ["Ns.Base", "J", "J", "I"]);
+        assert_eq!(classes[1].generic_params, ["V"]);
+        assert_eq!(classes[1].base_types, ["Ns.Base", "J"]);
+        let method = &classes[0].methods[0];
+        assert_eq!(method.generic_params, ["U", "R"]);
+        assert_eq!(method.return_type.as_deref(), Some("S"));
+        assert_eq!(method.params[0].type_.as_deref(), Some("R"));
     }
 
     #[test]
