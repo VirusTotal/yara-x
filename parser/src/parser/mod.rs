@@ -18,7 +18,7 @@ error nodes is valid YARA code.
 use indexmap::IndexSet;
 #[cfg(feature = "logging")]
 use log::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::str::{Utf8Error, from_utf8};
 
 use crate::Span;
@@ -154,12 +154,9 @@ pub(crate) struct ParserImpl<'src> {
     /// How deep is the parser into grammar branches (open `Begin` nodes).
     depth: usize,
 
-    /// Hash map where keys are tuples (Span, TokenId) identifying a token in
-    /// the source code (the Span and the TokenId correspond to the same token),
-    /// and values are lists of tokens that were expected to match at that
-    /// span.
+    /// The token furthest into the source where the parser failed, and
+    /// the tokens that were expected at that position.
     ///
-    /// This hash map plays a crucial role in error reporting during parsing.
     /// Consider the following grammar rule:
     ///
     /// `A := a? b`
@@ -184,16 +181,12 @@ pub(crate) struct ParserImpl<'src> {
     /// that both `a` and `b` are valid tokens at the position where `c` was
     /// found?
     ///
-    /// This is where the `expected_token_errors` hash map comes into play. We
-    /// know that `a` is also a valid alternative because the `expect(a)`
-    /// inside the `opt` was tried and failed. The parser doesn't fail at that
-    /// point because `a` is optional, but it records that `a` was expected at
-    /// the position of `c`. When `expect(b)` fails later, the parser looks up
-    /// any other token (besides `b`) that were expected to match at the
-    /// position and produces a comprehensive error message.
-    expected_token_errors: FxHashMap<(Span, TokenId), IndexSet<&'static str>>,
+    /// The failed attempt to match `a` is remembered even though it was
+    /// optional. When `expect(b)` also fails, both alternatives are
+    /// reported in the order in which they were tried.
+    expected_token_error: Option<(Span, TokenId, IndexSet<&'static str>)>,
 
-    /// Similar to `expected_token_errors` but tracks the positions where
+    /// Similar to `expected_token_error` but tracks the positions where
     /// unexpected tokens were found. This type of error is produced when
     /// [`ParserImpl::not`] is used. This only stores the span were the
     /// unexpected token was found.
@@ -240,7 +233,7 @@ impl<'src> From<Tokenizer<'src>> for ParserImpl<'src> {
             tokens: TokenStream::new(tokenizer),
             output,
             pending_errors: Vec::new(),
-            expected_token_errors: FxHashMap::default(),
+            expected_token_error: None,
             unexpected_token_errors: FxHashSet::default(),
             cache: FxHashSet::default(),
             opt_depth: 0,
@@ -451,7 +444,7 @@ impl<'src> ParserImpl<'src> {
             self.state = State::MaxDepthReached;
             // Clear speculative errors from earlier optional/alternative
             // branches so recovery only emits the nesting error.
-            self.expected_token_errors.clear();
+            self.expected_token_error = None;
             self.unexpected_token_errors.clear();
 
             let span = match self.peek_non_trivia() {
@@ -554,12 +547,7 @@ impl<'src> ParserImpl<'src> {
         // If no previous error exists, create an error that tells that we are
         // expecting any of the tokens in the recovery set.
         if self.pending_errors.is_empty() && !token_in_recovery_set {
-            self.expected_token_errors
-                .entry((token_span, token_id))
-                .or_default()
-                .extend(
-                    recovery_set.token_ids().map(|token| token.description()),
-                );
+            self.record_expected(token_span, token_id, recovery_set, None);
         }
 
         if !state_was_ok || !token_in_recovery_set {
@@ -674,20 +662,12 @@ impl<'src> ParserImpl<'src> {
             // We are not inside a "not", and the expected token was
             // not found.
             (0, None) => {
-                let expected = self
-                    .expected_token_errors
-                    .entry((token_span, token_id))
-                    .or_default();
-
-                if let Some(description) = description {
-                    expected.insert(description);
-                } else {
-                    expected.extend(
-                        expected_tokens
-                            .token_ids()
-                            .map(|token| token.description()),
-                    );
-                }
+                self.record_expected(
+                    token_span,
+                    token_id,
+                    expected_tokens,
+                    description,
+                );
             }
             _ => {}
         }
@@ -843,15 +823,11 @@ impl<'src> ParserImpl<'src> {
                     let token_span = token.span();
                     let token_id = token.id();
 
-                    let expected = self
-                        .expected_token_errors
-                        .entry((token_span, token_id))
-                        .or_default();
-
-                    expected.extend(
-                        expected_tokens
-                            .token_ids()
-                            .map(|token| token.description()),
+                    self.record_expected(
+                        token_span,
+                        token_id,
+                        expected_tokens,
+                        None,
                     );
                 }
             }
@@ -1001,8 +977,40 @@ impl<'src> ParserImpl<'src> {
         self
     }
 
+    /// Only the error at the largest offset is reported. Backtracking
+    /// can take the parser to an earlier token, but failures there can't
+    /// change the error we are going to report.
+    fn record_expected(
+        &mut self,
+        span: Span,
+        token_id: TokenId,
+        tokens: &'static TokenSet,
+        description: Option<&'static str>,
+    ) {
+        let (prev, id, expected) = self
+            .expected_token_error
+            .get_or_insert_with(|| (span.clone(), token_id, IndexSet::new()));
+
+        if span.start() < prev.start() {
+            return;
+        }
+
+        if span.start() > prev.start() {
+            *prev = span;
+            *id = token_id;
+            // Don't create a new set, this happens for almost every token.
+            expected.clear();
+        }
+
+        if let Some(description) = description {
+            expected.insert(description);
+        } else {
+            expected.extend(tokens.token_ids().map(|t| t.description()));
+        }
+    }
+
     fn flush_errors(&mut self) {
-        self.expected_token_errors.clear();
+        self.expected_token_error = None;
         self.unexpected_token_errors.clear();
         for (span, error) in self.pending_errors.drain(0..) {
             self.output.push_error(error, span);
@@ -1010,13 +1018,7 @@ impl<'src> ParserImpl<'src> {
     }
 
     fn handle_errors(&mut self) {
-        // From all errors in expected_token_errors, use the one at the largest
-        // offset. If several errors start at the same offset, the last one is
-        // used.
-        let expected_token = self
-            .expected_token_errors
-            .drain()
-            .max_by_key(|((span, _), _)| span.start());
+        let expected_token = self.expected_token_error.take();
 
         // From all errors in unexpected_token_errors, use the one at the
         // largest offset. If several errors start at the same offset, the last
@@ -1027,9 +1029,9 @@ impl<'src> ParserImpl<'src> {
             .max_by_key(|span| span.start());
 
         let (span, expected) = match (expected_token, unexpected_token) {
-            (Some(((e, _), _)), Some(u)) if u.start() > e.start() => (u, None),
+            (Some((e, _, _)), Some(u)) if u.start() > e.start() => (u, None),
             (None, Some(u)) => (u, None),
-            (Some(((e, token_id), expected)), _) => {
+            (Some((e, token_id, expected)), _) => {
                 (e, Some((token_id, expected)))
             }
             (None, None) => return,
