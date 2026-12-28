@@ -332,6 +332,26 @@ rule test {
     scanner.set_module_output('pe', b'\xff\xff\xff')
 
 
+def test_module_outputs_are_those_of_their_scan():
+  if 'pe' not in yara_x.module_names():
+    return
+
+  rules = yara_x.compile('import "pe" rule test { condition: pe.is_pe }')
+  scanner = yara_x.Scanner(rules)
+  results = []
+  for entry_point in (1, 2):
+    # Raw bytes for a `pe.PE` protobuf message with `is_pe = true`.
+    scanner.set_module_output('pe', b'\x08\x01\x80\x01' + bytes([entry_point]))
+    results.append(scanner.scan(b''))
+
+  # The outputs are converted the first time they are read, which can be
+  # after the scanner went on to other data, and only once.
+  for entry_point, result in enumerate(results, 1):
+    outputs = result.module_outputs
+    assert outputs['pe']['entry_point'] == entry_point
+    assert result.module_outputs is outputs
+
+
 @pytest.mark.parametrize('version_info', [
   {'CompanyName': 'Acme', 'encoding': 'base64', 'value': 'x'},
   {'encoding': 'timestamp', 'value': 'now'},

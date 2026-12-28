@@ -1279,9 +1279,13 @@ impl Scanner {
 struct ScanResults {
     /// Vector that contains all the rules that matched during the scan.
     matching_rules: Py<PyTuple>,
+    /// The information produced by each module, by module name.
+    outputs: Vec<(String, Box<dyn MessageDyn>)>,
     /// Dictionary where keys are module names and values are other
     /// dictionaries with the information produced by the corresponding module.
-    module_outputs: Py<PyDict>,
+    /// It's created from `outputs` the first time it is read, because that
+    /// can take longer than the scan.
+    module_outputs: PyOnceLock<Py<PyDict>>,
 }
 
 #[pymethods]
@@ -1297,8 +1301,19 @@ impl ScanResults {
     fn module_outputs<'py>(
         &'py self,
         py: Python<'py>,
-    ) -> &'py Bound<'py, PyDict> {
-        self.module_outputs.bind(py)
+    ) -> PyResult<&'py Bound<'py, PyDict>> {
+        self.module_outputs
+            .get_or_try_init(py, || {
+                let module_outputs = PyDict::new(py);
+                for (module, output) in &self.outputs {
+                    module_outputs.set_item(
+                        module,
+                        proto_to_json(py, output.as_ref())?,
+                    )?;
+                }
+                Ok(module_outputs.unbind())
+            })
+            .map(|module_outputs| module_outputs.bind(py))
     }
 }
 
@@ -1616,20 +1631,17 @@ fn scan_results_to_py(
         .map(|rule| rule_to_py(py, rule))
         .collect::<PyResult<Vec<_>>>()?;
 
-    let module_outputs = PyDict::new(py);
-    let outputs = scan_results.module_outputs();
-
-    if outputs.len() > 0 {
-        for (module, output) in outputs {
-            module_outputs.set_item(module, proto_to_json(py, output)?)?;
-        }
-    }
+    let outputs = scan_results
+        .module_outputs()
+        .map(|(module, output)| (module.to_string(), output.clone_box()))
+        .collect();
 
     Py::new(
         py,
         ScanResults {
             matching_rules: PyTuple::new(py, matching_rules)?.unbind(),
-            module_outputs: module_outputs.into(),
+            outputs,
+            module_outputs: PyOnceLock::new(),
         },
     )
 }
