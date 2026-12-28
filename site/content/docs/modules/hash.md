@@ -28,15 +28,15 @@ hashes.
 
 {{< callout context="caution" title="Important">}}
 
-Hashes returned by the functions below are always in lowercase.
+Hashes returned as strings are always in lowercase. The result is
+`undefined` if the range specified by `offset` and `size` goes past the end of the
+file.
 
 {{< /callout >}}
 
 ### md5(offset, size)
 
-Returns the MD5 hash for size bytes starting at offset. When scanning a running
-process the offset argument should be a virtual address within the process
-address space. The returned string is always in lowercase.
+Returns the MD5 hash for size bytes starting at offset.
 
 Example: `hash.md5(0, filesize) == "feba6c919e3797e7778e8f2e85fa033d"`
 
@@ -48,9 +48,7 @@ Example: `hash.md5("dummy") == "275876e34cf609db118f3d84b799a790"`
 
 ### sha1(offset, size)
 
-Returns the SHA1 hash for the size bytes starting at offset. When scanning a
-running process the offset argument should be a virtual address within the
-process address space. The returned string is always in lowercase.
+Returns the SHA1 hash for the size bytes starting at offset.
 
 ### sha1(string)
 
@@ -58,9 +56,7 @@ Returns the SHA1 hash for the given string.
 
 ### sha256(offset, size)
 
-Returns the SHA256 hash for the size bytes starting at offset. When scanning a
-running process the offset argument should be a virtual address within the
-process address space. The returned string is always in lowercase.
+Returns the SHA256 hash for the size bytes starting at offset.
 
 ### sha256(string)
 

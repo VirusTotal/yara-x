@@ -29,15 +29,15 @@ contained in those files to YARA.
 |---------------------|-----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | is_lnk              | bool                        | True if the file is a LNK file.                                                                                                                                                                                                 |
 | name                | string                      | A description of the shortcut that is displayed to end users to identify the purpose of the link.                                                                                                                               |
-| creation_time       | integer                     | Time when the LNK file was created.                                                                                                                                                                                             |
-| access_time         | integer                     | Time when the LNK file was last accessed.                                                                                                                                                                                       |
-| write_time          | integer                     | Time when the LNK files was last modified.                                                                                                                                                                                      |
+| creation_time       | integer                     | Time when the link target was created.                                                                                                                                                                                          |
+| access_time         | integer                     | Time when the link target was last accessed.                                                                                                                                                                                    |
+| write_time          | integer                     | Time when the link target was last modified.                                                                                                                                                                                    |
 | file_size           | integer                     | Size of the target file in bytes. The target file is the file that this link references to. If the link target file is larger than 0xFFFFFFFF, this value specifies the least significant 32 bits of the link target file size. |
 | file_attributes     | integer                     | Attributes of the link target file.                                                                                                                                                                                             |
 | icon_location       | string                      | Location where the icon associated to the link is found. This is usually an EXE or DLL file that contains the icon among its resources. The specific icon to be used is indicated by the `icon_index` field.                    |
 | icon_index          | integer                     | Index of the icon that is associated to the link, within an icon location.                                                                                                                                                      |
 | show_command        | [ShowCommand](#showcommand) | Expected window state of an application launched by this link.                                                                                                                                                                  |
-| drive_type          | [DriveType](#drivetype)     | Type of drive the link is stored on.                                                                                                                                                                                            |
+| drive_type          | [DriveType](#drivetype)     | Type of drive the link target is stored on.                                                                                                                                                                                     |
 | drive_serial_number | integer                     | Drive serial number of the volume the link target is stored on.                                                                                                                                                                 |
 | volume_label        | string                      | Volume label of the drive the link target is stored on.                                                                                                                                                                         |
 | local_base_path     | string                      | String used to construct the full path to the link target by appending the common_path_suffix field.                                                                                                                            |
@@ -133,7 +133,7 @@ to find the link target.
 ````
 import "lnk"
 
-rule lnk_cdrom {
+rule lnk_machine_id {
     condition:
         lnk.tracker_data.machine_id == "chris-xps"
 }

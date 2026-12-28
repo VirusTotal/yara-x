@@ -31,9 +31,7 @@ rule check_dex_version {
 
 rule search_string {
     condition:
-        for any string in dex.string_ids: (
-            string == "Landroid/content/ComponentName;"
-        )
+        dex.has_string("Landroid/content/ComponentName;")
 }
 ```
 
@@ -43,7 +41,7 @@ rule search_string {
 
 ### checksum()
 
-Counts the Adler-32 checksum of the DEX file.
+Calculates the Adler-32 checksum of the DEX file.
 
 #### Example
 
@@ -154,7 +152,11 @@ rule search_class {
 | fields     | [FieldItem](#fielditem) array               | List of defined fields                         |
 | methods    | [MethodItem](#methoditem) array             | List of defined methods                        |
 | class_defs | [ClassItem](#classitem) array               | List of defined classes                        |
-| map_list   | [MapList](#maplist)                         | List of the entire contnts of a file, in order |
+| map_list   | [MapList](#maplist)                         | List of the entire contents of a file, in order |
+
+Notice that `strings` is a keyword in YARA, so the `strings` field can't be used in
+rules. Use [has_string()](#has_string) instead. The field is included in the
+output of `yr dump`.
 
 ### DexHeader
 
@@ -203,12 +205,12 @@ Read more about it in [dex-format](https://source.android.com/docs/core/runtime/
 
 ### ClassItem
 
-| Field       | Type                      | Description             |
-| ----------- | ------------------------- | ----------------------- |
-| class       | string                    | Class name              |
-| access_flag | [AccessFlag](#accessflag) | Access flags            |
-| superclass  | string                    | Superclass name         |
-| source_file | string                    | Name of the source file |
+| Field        | Type    | Description                     |
+| ------------ | ------- | ------------------------------- |
+| class        | string  | Class name                      |
+| access_flags | integer | [AccessFlag](#accessflag) flags |
+| superclass   | string  | Superclass name                 |
+| source_file  | string  | Name of the source file         |
 
 ### MapList
 

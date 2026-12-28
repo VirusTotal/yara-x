@@ -59,4 +59,4 @@ included.
 
 Examples:
 
-`string.length("AXSx00ERS") == 7`
+`string.length("AXS\x00ERS") == 7`
