@@ -10,6 +10,13 @@ use yara_x_parser::cst::{CSTStream, Event, SyntaxKind};
 static SUPPRESS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"suppress: ([\w\s,]+)").unwrap());
 
+/// Returns true if `src` may contain comments that suppress some warning.
+///
+/// If the result is false there's no need for using [`WarningSuppressionHook`].
+pub(crate) fn may_suppress_warnings(src: &str) -> bool {
+    src.contains("suppress: ")
+}
+
 /// This type hooks into a stream of [`cst::Event`] and invokes a callback for
 /// each comment that suppresses a warning.
 ///

@@ -52,7 +52,7 @@ pub(crate) use crate::compiler::atoms::*;
 pub(crate) use crate::compiler::context::*;
 pub(crate) use crate::compiler::ir::*;
 
-use crate::compiler::wsh::WarningSuppressionHook;
+use crate::compiler::wsh::{WarningSuppressionHook, may_suppress_warnings};
 use crate::errors::{
     CircularIncludes, IncludeError, IncludeNotAllowed, IncludeNotFound,
     InvalidWarningCode,
@@ -654,6 +654,8 @@ impl<'a> Compiler<'a> {
         // Make sure that the source code is valid UTF-8, or return an error
         // if otherwise.
         let ast = match src.as_str() {
+            // Most sources don't suppress any warnings, build the AST directly.
+            Ok(src) if !may_suppress_warnings(src) => AST::from(src),
             Ok(src) => {
                 // Parse the source code and build the Abstract Syntax Tree.
                 let cst = Parser::new(src.as_bytes());
