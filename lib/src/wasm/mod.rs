@@ -1346,15 +1346,20 @@ pub(crate) fn array_indexing_string(
 #[wasm_export(sync = "none")]
 #[rustfmt::skip]
 pub(crate) fn array_indexing_struct(
-    _: &mut Caller<'_, ScanContext>,
+    caller: &mut Caller<'_, ScanContext>,
     array: Rc<Array>,
     index: i64,
-) -> Option<Rc<Struct>> {
+) -> Option<RuntimeObjectHandle> {
     let index = usize::try_from(index).ok()?;
+
+    // Return a handle instead of `Option<Rc<Struct>>`. With the latter, when
+    // the index is out of bounds an empty struct is created and stored in the
+    // scan context, only for producing an undefined value.
     array
         .as_struct_array()
         .get(index)
         .cloned()
+        .map(|s| caller.data_mut().store_struct(s))
 }
 
 macro_rules! gen_map_lookup_fn {
