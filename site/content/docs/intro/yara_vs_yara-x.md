@@ -19,10 +19,9 @@ seo:
 ---
 
 YARA-X intends to be the replacement for YARA, and it has been designed with
-usability, backward-compatibility, and performance in mind. YARA-X is already
-better than YARA in many aspects, but it's still very young and therefore some
-features are not implemented yet, and there are rough edges that need to be
-polished. This section covers the pros and cons of YARA-X versus YARA.
+usability, backward-compatibility, and performance in mind. YARA-X is
+better than YARA in many aspects, but there are still a few things that YARA has
+and YARA-X doesn't. This section covers the pros and cons of YARA-X versus YARA.
 
 ## The good things
 
@@ -106,8 +105,8 @@ integrated with the rule compilation logic that it was impossible to reuse
 it for other purposes, like code formatting tools, linters, etc.
 
 Consequently, numerous alternative YARA parsers have emerged over time, such as
-[[1]](https://github.com/VirusTotal/gyp), [[2]](https://github.com/Northern-Lights/yara-parser), [[3]](https://plyara.readthedocs.io/en/latest/)).
-But maintaining those parser in-sync with the official one is hard, and very
+[[1]](https://github.com/VirusTotal/gyp), [[2]](https://github.com/Northern-Lights/yara-parser), [[3]](https://plyara.readthedocs.io/en/latest/).
+But maintaining those parsers in sync with the official one is hard, and very
 often they lag behind.
 
 YARA-X, in contrast, has a more modular design, where the parser is decoupled
@@ -118,8 +117,7 @@ purposes.
 
 Of course, not everything is great. YARA-X has some drawbacks that we need to
 discuss too. Some of the drawbacks are related to the lack of features that
-YARA already has, but YARA-X does not. These may be eliminated in the future as
-YARA-X matures.
+YARA already has, but YARA-X does not. These may be eliminated in the future.
 
 ### Incompatible APIs
 

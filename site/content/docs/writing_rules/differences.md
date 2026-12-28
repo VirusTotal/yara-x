@@ -131,18 +131,17 @@ expressions.
 ## Differences in base64 patterns
 
 In YARA 4.x you can use the `base64` modifier with strings shorter than 3
-characters, but YARA-X requires at least 3 characters. In the other hand, YARA-X
+bytes, but YARA-X requires at least 3 bytes. On the other hand, YARA-X
 won't produce false positives with `base64` patterns as YARA does. This is a
 well-known YARA 4.x issue described in
 the documentation:
 
 > Because of the way that YARA strips the leading and trailing characters after
-> base64 encoding, one of the base64 encodings of "Dhis program cannow" and "
-> This
-> program cannot" are identical.
+> base64 encoding, one of the base64 encodings of "Dhis program cannow" and
+> "This program cannot" are identical.
 
 YARA-X doesn't suffer from these false positives, but the price to pay is that
-patterns must be at least 3 characters long.
+patterns must be at least 3 bytes long.
 
 ## Alphabets for base64 modifiers
 
@@ -232,12 +231,11 @@ expression multiple times.
 In YARA 4.x the combination `xor` and `fullword` looks for the bytes before
 and after the XORed pattern and makes sure that they are not alphanumeric, so
 the pattern `"mississippi" xor(1) fullword` matches `{lhrrhrrhqqh}`, which is
-the
-result of XORing `mississippi` with 1. The pattern matches because the XORed
+the result of XORing `mississippi` with 1. The pattern matches because the XORed
 `mississippi` is delimited by the non-alphanumeric characters `{` and `}`.
 
 In YARA-X the bytes before and after the pattern are also XORed before checking
-if they are alphanumeric, therefore `{lhrrhrrhqqh}` becomes `zmississippiz`,
+if they are alphanumeric. Therefore `{lhrrhrrhqqh}` becomes `zmississippi|`,
 which doesn't match `"mississippi" xor(1) fullword`. In other words, YARA-X
 searches for full words contained inside a longer XORed string, which is
 the intended behavior in most cases.
@@ -246,6 +244,21 @@ the intended behavior in most cases.
 
 The expression `@a[-1]` is valid in YARA 4.x, but its value is always
 `undefined`. In YARA-X this is an error.
+
+## The `entrypoint` keyword is not supported
+
+The `entrypoint` keyword was already deprecated in YARA 4.x. In YARA-X it is an
+error. You must use `pe.entry_point`, `elf.entry_point` or `macho.entry_point`
+instead.
+
+## Relative paths in `include` statements
+
+In YARA 4.x the path in an `include` statement is relative to the file that
+contains the statement. In YARA-X it is relative to the directories specified
+with the `--include-dir` option, or to the current directory if the option is not
+used, and the included file can't be outside of those directories. If the
+statement is in a file that was itself included, YARA-X looks first in the
+directory of that file. See [Including files]({{< ref "includes.md" >}}).
 
 ## Jump bounds in hex patterns
 
@@ -269,7 +282,7 @@ global global global rule duplicated_global  {
 ```
 
 In YARA-X you can specify each modifier once. They can still appear in any
-order, though. This very unlikely to affect any real-life rule.
+order, though. This is very unlikely to affect any real-life rule.
 
 ## Built-in `.len()` method
 

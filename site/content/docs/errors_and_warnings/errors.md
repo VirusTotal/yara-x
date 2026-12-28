@@ -19,7 +19,7 @@ seo:
 ---
 
 Each error raised by the YARA-X compiler is identified by a unique error code
-ranging from `E001` to `E047`. This page explains the cause of each error along
+ranging from `E001` to `E049`, except custom errors, which use `E100`. This page explains the cause of each error along
 with an example.
 
 ## E001 {#E001}
@@ -73,10 +73,10 @@ error note lists the argument combinations accepted by the function.
 
 ```text
 error[E004]: wrong arguments
- --> line:4:20
+ --> line:4:17
   |
-4 |     math.entropy("invalid") == 0
-  |                 ^^^^^^^^^^^ wrong arguments in this call
+4 |     math.entropy(1) == 0
+  |                 ^^^ wrong arguments in this call
   |
   = note: accepted argument combinations:
 
@@ -171,8 +171,7 @@ error[E010]: unknown module `foo`
 
 ## E011 {#E011}
 
-A range expression `(start..end)` or hex jump `[start-end]` is invalid—for
-example, because its lower bound is greater than its upper bound.
+A range expression `(start..end)` is invalid—for example, because its lower bound is greater than its upper bound.
 
 ```text
 error[E011]: invalid range
@@ -360,7 +359,7 @@ error[E023]: duplicate pattern `$a`
 ## E024 {#E024}
 
 A pattern definition is invalid—for instance, a `base64` pattern shorter than 3
-bytes, or a hex pattern with invalid jumps or wildcards at the start or end.
+bytes, or a hex pattern with invalid jumps.
 
 ```text
 error[E024]: invalid pattern `$a`
@@ -388,8 +387,8 @@ error[E025]: unknown pattern `$a`
 ## E026 {#E026}
 
 The custom alphabet passed to the `base64` or `base64wide` modifier is invalid.
-A custom base64 alphabet must be exactly 64 bytes long and contain no duplicate
-characters.
+A custom base64 alphabet must be exactly 64 bytes long, contain only printable
+ASCII characters other than `=`, and have no duplicate characters.
 
 ```text
 error[E026]: invalid base64 alphabet
@@ -418,17 +417,9 @@ error[E027]: invalid integer
 A floating-point literal cannot be parsed as a valid 64-bit floating-point
 number.
 
-```text
-error[E028]: invalid float
- --> line:2:15
-  |
-2 |    condition: 1.7976931348623159e309
-  |               ^^^^^^^^^^^^^^^^^^^^^^ number would be infinite or NaN
-```
-
 ## E029 {#E029}
 
-A string or regular expression contains an invalid escape sequence, such as an
+A string contains an invalid escape sequence, such as an
 incomplete `\x` hex escape or an unrecognized escaped character when strict
 escape checking is enabled.
 
@@ -523,16 +514,16 @@ error[E035]: too many patterns in a rule
 
 ## E036 {#E036}
 
-A method reference (uninvoked function or method) was assigned to a variable in
-a `with` statement. Variables in `with` statements must hold concrete values
-rather than method references.
+A method reference (a method that is not being called) was assigned to a variable
+in a `with` statement. Variables in `with` statements can hold the result of
+calling the method, but not the method itself.
 
 ```text
 error[E036]: method not allowed in `with` statement
- --> line:7:18
+ --> line:4:16
   |
-4 |       with foo = pe.exports : ( true )
-  |                  ^^^^^^^^^^ this method is not allowed here
+4 |     with foo = pe.signatures[0].valid_on : ( foo(0) )
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^ this method is not allowed here
 ```
 
 ## E037 {#E037}

@@ -1,6 +1,6 @@
 ---
 title: "Getting started"
-description: "Guides lead a user through a specific task they want to accomplish, often with a sequence of steps."
+description: "Getting started with YARA-X"
 summary: ""
 date: 2023-09-07T16:04:48+02:00
 lastmod: 2023-09-07T16:04:48+02:00
@@ -19,7 +19,7 @@ seo:
 ---
 
 
-YARA-X is a re-incarnation of  [YARA](https://virustotal.github.io/yara), a
+YARA-X is a re-incarnation of [YARA](https://virustotal.github.io/yara), a
 pattern matching tool designed with malware researchers in mind. This new
 incarnation intends to be faster, safer and more user-friendly than its
 predecessor. The ultimate goal of YARA-X is replacing YARA as the default
@@ -27,7 +27,7 @@ pattern matching tool for malware researchers.
 
 With YARA-X you can create descriptions of malware families (or whatever you
 want to describe) based on textual or binary patterns. Each description (a.k.a.
-rule) consists of a set of patterns and a boolean expression which determine its
+rule) consists of a set of patterns and a boolean expression which determines its
 logic. Let's see an example:
 
 ```yara
@@ -53,4 +53,4 @@ rule silent_banker : banker {
   learning [how to write YARA rules]({{< ref "syntax.md" >}}).
 
 - Seasoned YARA users may want to know about the
-  [differences between YARA-X and YARA]({{< ref "differences.md" >}})
+  [differences between YARA-X and YARA]({{< ref "differences.md" >}}).
