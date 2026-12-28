@@ -36,7 +36,7 @@ const MAGIC: &[u8] = b"YARA-X\0\0";
 ///
 /// This version is incremented every time a change is made to the binary
 /// format in a way that breaks backwards compatibility.
-const SERIALIZATION_VERSION: u32 = 15;
+const SERIALIZATION_VERSION: u32 = 16;
 
 /// Aho-Corasick automaton bundled with an optional Teddy scanner if the
 /// number of patterns is low enough. If the Teddy scanner is present, and
@@ -179,32 +179,33 @@ pub struct Rules {
     /// where the sub-pattern belongs to.
     pub(in crate::compiler) sub_patterns: Vec<(PatternId, SubPattern)>,
 
-    /// Map that associates a `PatternId` to a certain file size bound.
+    /// Map that associates a file size bound to the patterns that have it.
+    /// Many patterns share the same bound, which is checked only once per
+    /// scanned file.
     ///
     /// A condition like `filesize < 1000 and $a` only matches if `filesize`
     /// is less than 1000. Therefore, the pattern `$a` does not need be
     /// checked for files of size 1000 bytes or larger.
     ///
-    /// In this case, the map will contain an entry associating `$a` to a
-    /// `FilesizeBounds` value like:
+    /// In this case, `$a` will be in the entry for a `FilesizeBounds` value
+    /// like:
     ///
     /// `FilesizeBounds{start: Bound::Unbounded, end: Bound:Excluded(1000)}`.
     pub(in crate::compiler) filesize_bounds:
-        FxHashMap<PatternId, FilesizeBounds>,
+        FxHashMap<FilesizeBounds, Vec<PatternId>>,
 
-    /// Map that associates a `PatternId` to a certain constraint on the
-    /// file header (e.g. magic bytes at offset 0), if any.
+    /// Map that associates a constraint on the file header (e.g. magic bytes
+    /// at offset 0) to the patterns that have it.
     ///
     /// A condition like `uint16(0) == 0x5A4D and $a` or `$mz at 0 and $a`
     /// (where $mz = "MZ") only matches if the file starts with "MZ" (0x5A4D).
-    /// In this case, the map will contain an entry associating `$a` to a
-    /// `HeaderConstraint` that requires the file to start with those two
-    /// bytes.
+    /// In this case, `$a` will be in the entry for a `HeaderConstraint` that
+    /// requires the file to start with those two bytes.
     ///
     /// This allows skipping pattern checks entirely if the scanned data
     /// doesn't start with the expected header prefix.
     pub(in crate::compiler) header_constraints:
-        FxHashMap<PatternId, HeaderConstraint>,
+        FxHashMap<HeaderConstraint, Vec<PatternId>>,
 
     /// Vector that contains the [`SubPatternId`] for sub-patterns that can
     /// match only at a fixed offset within the scanned data. These sub-patterns
@@ -434,7 +435,18 @@ impl Rules {
                         .is_none_or(|id| (id.0 as usize) < num_sub_patterns)
             });
 
-        if !valid_atoms || !valid_anchored || !valid_sub_patterns {
+        let valid_constraints = rules
+            .filesize_bounds
+            .values()
+            .chain(rules.header_constraints.values())
+            .flatten()
+            .all(|id| usize::from(*id) < rules.num_patterns);
+
+        if !valid_atoms
+            || !valid_anchored
+            || !valid_sub_patterns
+            || !valid_constraints
+        {
             return Err(SerializationError::InvalidFormat);
         }
 
@@ -771,14 +783,14 @@ impl Rules {
     #[inline]
     pub(crate) fn filesize_bounds(
         &self,
-    ) -> hash_map::Iter<'_, PatternId, FilesizeBounds> {
+    ) -> hash_map::Iter<'_, FilesizeBounds, Vec<PatternId>> {
         self.filesize_bounds.iter()
     }
 
     #[inline]
     pub(crate) fn header_constraints(
         &self,
-    ) -> hash_map::Iter<'_, PatternId, HeaderConstraint> {
+    ) -> hash_map::Iter<'_, HeaderConstraint, Vec<PatternId>> {
         self.header_constraints.iter()
     }
 
@@ -1405,6 +1417,36 @@ mod tests {
             compile(r#"rule t { strings: $a = "aaaa" condition: $a }"#)
                 .unwrap();
         rules.sub_patterns[0].0 = PatternId::from(rules.num_patterns);
+        let bytes = rules.serialize().unwrap();
+        assert!(matches!(
+            Rules::deserialize(&bytes),
+            Err(SerializationError::InvalidFormat)
+        ));
+
+        // Invalid PatternId in `filesize_bounds`.
+        let mut rules = compile(
+            "rule t { strings: $a = /foo/ condition: $a and filesize < 10 }",
+        )
+        .unwrap();
+        let num_patterns = rules.num_patterns;
+        for patterns in rules.filesize_bounds.values_mut() {
+            patterns[0] = PatternId::from(num_patterns);
+        }
+        let bytes = rules.serialize().unwrap();
+        assert!(matches!(
+            Rules::deserialize(&bytes),
+            Err(SerializationError::InvalidFormat)
+        ));
+
+        // Invalid PatternId in `header_constraints`.
+        let mut rules = compile(
+            "rule t { strings: $a = /foo/ condition: $a and uint8(0) == 1 }",
+        )
+        .unwrap();
+        let num_patterns = rules.num_patterns;
+        for patterns in rules.header_constraints.values_mut() {
+            patterns[0] = PatternId::from(num_patterns);
+        }
         let bytes = rules.serialize().unwrap();
         assert!(matches!(
             Rules::deserialize(&bytes),

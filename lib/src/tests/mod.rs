@@ -5760,7 +5760,7 @@ fn cross_rule_constraints() {
     let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 1);
     assert_eq!(
-        constraints[0].1,
+        constraints[0].0,
         &crate::compiler::HeaderConstraint::Constrained(vec![0x4D, 0x5A])
     );
 
@@ -5793,7 +5793,7 @@ fn cross_rule_constraints() {
     let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 1);
     assert_eq!(
-        constraints[0].1,
+        constraints[0].0,
         &crate::compiler::HeaderConstraint::Constrained(vec![0x4D, 0x5A])
     );
 
@@ -5822,7 +5822,7 @@ fn cross_rule_constraints() {
 
     let bounds: Vec<_> = rules.filesize_bounds().collect();
     assert_eq!(bounds.len(), 1);
-    assert_eq!(bounds[0].1, &crate::compiler::FilesizeBounds::from(..100));
+    assert_eq!(bounds[0].0, &crate::compiler::FilesizeBounds::from(..100));
 
     // 4. Filesize bounds propagated from global rule.
     let rules = crate::compile(
@@ -5843,7 +5843,7 @@ fn cross_rule_constraints() {
 
     let bounds: Vec<_> = rules.filesize_bounds().collect();
     assert_eq!(bounds.len(), 1);
-    assert_eq!(bounds[0].1, &crate::compiler::FilesizeBounds::from(..100));
+    assert_eq!(bounds[0].0, &crate::compiler::FilesizeBounds::from(..100));
 
     // 5. Chained rule references: A -> B -> C
     let rules = crate::compile(
@@ -5869,7 +5869,7 @@ fn cross_rule_constraints() {
     let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 1);
     assert_eq!(
-        constraints[0].1,
+        constraints[0].0,
         &crate::compiler::HeaderConstraint::Constrained(vec![
             0x4D, 0x5A, 0x90
         ])
@@ -5899,7 +5899,7 @@ fn cross_rule_constraints() {
     let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 1);
     assert_eq!(
-        constraints[0].1,
+        constraints[0].0,
         &crate::compiler::HeaderConstraint::Unsatisfiable
     );
 
@@ -5942,9 +5942,9 @@ fn cross_rule_constraints() {
         .unwrap();
 
     let rules = compiler.build();
-    let constraints: std::collections::HashMap<_, _> =
-        rules.header_constraints().collect();
+    let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 1);
+    assert_eq!(constraints[0].1.len(), 1);
 }
 
 #[test]
@@ -6068,12 +6068,12 @@ fn header_constraints_int64() {
 
     let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 2);
-    assert!(constraints.iter().any(|(_, c)| {
+    assert!(constraints.iter().any(|(c, _)| {
         *c == &crate::compiler::HeaderConstraint::Constrained(vec![
             0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
         ])
     }));
-    assert!(constraints.iter().any(|(_, c)| {
+    assert!(constraints.iter().any(|(c, _)| {
         *c == &crate::compiler::HeaderConstraint::Constrained(vec![
             0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
         ])
@@ -6114,12 +6114,12 @@ fn header_constraints_uint64() {
 
     let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 2);
-    assert!(constraints.iter().any(|(_, c)| {
+    assert!(constraints.iter().any(|(c, _)| {
         *c == &crate::compiler::HeaderConstraint::Constrained(vec![
             0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
         ])
     }));
-    assert!(constraints.iter().any(|(_, c)| {
+    assert!(constraints.iter().any(|(c, _)| {
         *c == &crate::compiler::HeaderConstraint::Constrained(vec![
             0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
         ])

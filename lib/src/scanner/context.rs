@@ -769,6 +769,11 @@ impl ScanContext<'_, '_> {
     }
 
     /// The Aho-Corasick search loop.
+    ///
+    /// This is the hottest loop during a scan. When it's inlined into its
+    /// caller, unrelated changes in the caller can alter the code generated
+    /// for the loop and make it slower.
+    #[inline(never)]
     pub(crate) fn ac_search_loop(
         &mut self,
         base: usize,
@@ -1244,19 +1249,23 @@ impl ScanContext<'_, '_> {
 
         if !block_scanning_mode {
             let filesize = data.len() as i64;
-            for (pattern_id, bounds) in self.compiled_rules.filesize_bounds() {
+            for (bounds, patterns) in self.compiled_rules.filesize_bounds() {
                 if !bounds.contains(filesize) {
-                    self.tracker.disable_pattern(*pattern_id);
+                    for &pattern_id in patterns {
+                        self.tracker.disable_pattern(pattern_id);
+                    }
                 }
             }
         }
 
         if base == 0 {
-            for (pattern_id, constraints) in
+            for (constraint, patterns) in
                 self.compiled_rules.header_constraints()
             {
-                if !constraints.is_satisfied(data) {
-                    self.tracker.disable_pattern(*pattern_id);
+                if !constraint.is_satisfied(data) {
+                    for &pattern_id in patterns {
+                        self.tracker.disable_pattern(pattern_id);
+                    }
                 }
             }
         }

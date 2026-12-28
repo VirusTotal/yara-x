@@ -862,13 +862,15 @@ impl<'a> Compiler<'a> {
             for (pattern, pattern_id) in this.patterns {
                 if !pattern.filesize_bounds().unbounded() {
                     filesize_bounds
-                        .insert(pattern_id, pattern.filesize_bounds().clone());
+                        .entry(pattern.filesize_bounds().clone())
+                        .or_insert_with(Vec::new)
+                        .push(pattern_id);
                 }
                 if !pattern.header_constraints().unconstrained() {
-                    header_constraints.insert(
-                        pattern_id,
-                        pattern.header_constraints().clone(),
-                    );
+                    header_constraints
+                        .entry(pattern.header_constraints().clone())
+                        .or_insert_with(Vec::new)
+                        .push(pattern_id);
                 }
             }
 

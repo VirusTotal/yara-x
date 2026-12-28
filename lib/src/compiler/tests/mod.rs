@@ -27,7 +27,7 @@ fn serialization() {
     // `DecodeError`.
     let mut data = Vec::new();
     data.extend(b"YARA-X\0\0");
-    data.extend(15u32.to_le_bytes());
+    data.extend(16u32.to_le_bytes());
     data.extend(b"foo");
 
     assert!(matches!(
@@ -2455,7 +2455,7 @@ fn test_header_constraints() {
     let constraints: Vec<_> = rules.header_constraints().collect();
     assert_eq!(constraints.len(), 1);
     assert_eq!(
-        constraints[0].1,
+        constraints[0].0,
         &crate::compiler::HeaderConstraint::Constrained(vec![0x4d, 0x5a])
     );
 }
