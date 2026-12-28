@@ -38,7 +38,7 @@ step:
 cargo install cargo-c
 ```
 
-Once `cargo-c` in installed, go to the root directory of the YARA-X repository
+Once `cargo-c` is installed, go to the root directory of the YARA-X repository
 and type:
 
 ```shell
@@ -156,13 +156,14 @@ region.
 
 Block scanning comes with important limitations compared to standard scanning:
 
-1) Modules won't work. Parsers for structured formats (e.g., PE, ELF)
+1) Modules that look at the scanned data won't work. Parsers for structured formats (e.g., PE, ELF)
    require access to the entire file and cannot be applied in block
    scanning mode.
 2) Other modules like `hash` won't work either, as they require access to
    all the scanned data during the evaluation of the rule's condition,
    something that can't be guaranteed in block scanning mode. The hash
-   functions will return `undefined` when used in a multi-block context.
+   functions will return `undefined` when used in a multi-block context, except
+   when they receive a string.
 3) Built-in functions like `uint8`, `uint16`, `uint32`, etc., have the
    same limitation. They also return `undefined` in block scanning mode.
 4) The `filesize` keyword returns `undefined` in block scanning mode.
@@ -196,9 +197,9 @@ must use a [YRX_COMPILER](#yrx_compiler).
 const char *yrx_last_error(void);
 ```
 
-Returns the error message corresponding to the most recent invocation of a
-function in this API by the current thread. The returned pointer will be `null`
-if the most recent function call by the current thread was successfully.
+Returns the error message corresponding to the most recent error in this API for
+the current thread, or `null` if there is none. Use it only after some function
+returned an error, as successful calls don't always clear the previous message.
 
 Also, the pointer is only valid until the current thread calls some other
 function in this API.
@@ -208,7 +209,7 @@ function in this API.
 ### YRX_COMPILER
 
 Type that represents a YARA-X compiler. It takes one or more sets of YARA
-rules in text form and compile them into a [YRX_RULES](#yrx_rules) object.
+rules in text form and compiles them into a [YRX_RULES](#yrx_rules) object.
 
 ### yrx_compiler_create
 
@@ -310,7 +311,7 @@ When an `include` is found, the compiler looks for the included file in the dire
 with this function, in the order they were added.
 
 If this function is not called, the compiler will only look for included files in the current
-directory.
+directory. See [Including files]({{< ref "includes.md" >}}) for more details.
 
 ------
 
@@ -425,8 +426,8 @@ For simple types (e.g., booleans, integers, strings), prefer dedicated functions
 to avoid the overhead of JSON deserialization.
 
 When defining a map, keys must be of string type, and values can be any of the
-types supported by YARA, including other maps. Arrays must be homogeneous (all
-elements must be the same type).
+types supported by YARA, including other maps. Arrays can't be empty, and must be
+homogeneous (all elements must be the same type).
 
 ### yrx_compiler_errors_json
 
@@ -439,7 +440,7 @@ enum YRX_RESULT yrx_compiler_errors_json(
 Returns the errors encountered during the compilation in JSON format. In the
 address indicated by the `buf` pointer, the function will copy a `YRX_BUFFER*`
 pointer. The `YRX_BUFFER` structure represents a buffer that contains the JSON
-representation of the compilation errors. The JSON consists on an array of
+representation of the compilation errors. The JSON consists of an array of
 objects, each object representing a compilation error.
 
 The object has the following fields:
@@ -447,7 +448,9 @@ The object has the following fields:
 * `type`: A string that describes the type of error.
 * `code`: Error code (e.g: "E009").
 * `title`: Error title (e.g: "unknown identifier `foo`").
+* `line` and `column`: The position of the error in the source code.
 * `labels`: Array of labels.
+* `footers`: Array of footers with additional notes.
 * `text`: The full text of the error report, as shown by the command-line tool.
 
 Example:
@@ -455,21 +458,26 @@ Example:
 ```json
 [
   {
-    "type": "error",
+    "type": "UnknownIdentifier",
     "code": "E009",
     "title": "unknown identifier `foo`",
+    "line": 1,
+    "column": 24,
     "labels": [
       {
-        "style": "primary",
-        "file_id": 0,
-        "range": {
-          "start": 26,
-          "end": 29
+        "level": "error",
+        "code_origin": "test.yar",
+        "line": 1,
+        "column": 24,
+        "span": {
+          "start": 23,
+          "end": 26
         },
-        "message": "identifier `foo` not found"
+        "text": "this identifier has not been declared"
       }
     ],
-    "text": "error[E009]: unknown identifier `foo`\n --> /path/to/rules.yara:2:11\n  |\n2 | condition: foo\n  |           ^^^ identifier `foo` not found\n  |\n  = note: this error occurred in rule `my_rule`"
+    "footers": [],
+    "text": "... <full report here> ..."
   }
 ]
 ```
@@ -489,7 +497,7 @@ enum YRX_RESULT yrx_compiler_warnings_json(
 Returns the warnings encountered during the compilation in JSON format. In the
 address indicated by the `buf` pointer, the function will copy a `YRX_BUFFER*`
 pointer. The `YRX_BUFFER` structure represents a buffer that contains the JSON
-representation of the compilation warnings. The JSON consists on an array of
+representation of the compilation warnings. The JSON consists of an array of
 objects, each object representing a warning.
 
 The object has the following fields:
@@ -497,7 +505,9 @@ The object has the following fields:
 * `type`: A string that describes the type of warning.
 * `code`: Warning code (e.g: "slow_pattern").
 * `title`: Warning title (e.g: "slow pattern").
+* `line` and `column`: The position of the warning in the source code.
 * `labels`: Array of labels.
+* `footers`: Array of footers with additional notes.
 * `text`: The full text of the warning report, as shown by the command-line tool.
 
 Example:
@@ -505,21 +515,26 @@ Example:
 ```json
 [
   {
-    "type": "warning",
+    "type": "SlowPattern",
     "code": "slow_pattern",
     "title": "slow pattern",
+    "line": 1,
+    "column": 27,
     "labels": [
       {
-        "style": "primary",
-        "file_id": 0,
-        "range": {
-          "start": 10,
-          "end": 18
+        "level": "warning",
+        "code_origin": "test.yar",
+        "line": 1,
+        "column": 27,
+        "span": {
+          "start": 26,
+          "end": 42
         },
-        "message": "this pattern is slow and may impact scanning performance"
+        "text": "this pattern may slow down the scan"
       }
     ],
-    "text": "warning: slow pattern\n --> /path/to/rules.yara:1:12\n  |\n1 |   $hex = { AA BB CC DD EE FF 00 11 22 33 44 55 66 77 88 99 }\n  |            ^^^^^^^^ this pattern is slow and may impact scanning performance\n  |\n  = note: this warning occurred in rule `my_rule`"
+    "footers": [],
+    "text": "... <full report here> ..."
   }
 ]
 ```
@@ -668,18 +683,18 @@ Destroys the [YRX_SCANNER](#yrx_scanner) object.
 ```c 
 enum YRX_RESULT yrx_scanner_on_matching_rule(
     struct YRX_SCANNER *scanner,
-    YRX_ON_MATCHING_RULE callback,
+    YRX_RULE_CALLBACK callback,
     void *user_data);
 ```
 
 Sets a callback function that is called by the scanner for each rule that
-matched during a scan.
+matched during a scan, except private rules.
 
 The `user_data` pointer can be used to provide additional context to your
 callback function. If the callback is not set, the scanner doesn't notify
 about matching rules.
 
-See [YRX_ON_MATCHING_RULE](#yrx_on_matching_rule) for more details.
+See [YRX_RULE_CALLBACK](#yrx_rule_callback) for more details.
 
 ### yrx_scanner_on_console_log
 
@@ -692,7 +707,7 @@ enum YRX_RESULT yrx_scanner_on_console_log(
 Sets a callback function that is called for each message produced in a
 rule with the `console.log()` function.
 
-See [YRX_CONSOLE_CALLBACK](#yrx_on_matching_rule) for more details.
+See [YRX_CONSOLE_CALLBACK](#yrx_console_callback) for more details.
 
 ### yrx_scanner_scan
 
@@ -746,9 +761,9 @@ enum YRX_RESULT yrx_scanner_finish(
 
 Finalizes the scan of a set of memory blocks.
 
-This function must be used in conjunction with [`yrx_scanner_scan_block`]
+This function must be used in conjunction with [yrx_scanner_scan_block](#yrx_scanner_scan_block)
 when scanning data in blocks. After all data blocks have been scanned, this
-functions evaluates the conditions of the YARA rules and produces the final
+function evaluates the conditions of the YARA rules and produces the final
 scan results.
 
 After this function returns, the scanner is ready to be used again for
@@ -764,6 +779,14 @@ enum YRX_RESULT yrx_scanner_set_timeout(
     struct YRX_SCANNER *scanner,
     uint64_t timeout);
 ```
+
+Sets a timeout (in seconds) for scan operations.
+
+The scan functions will return `YRX_SCAN_TIMEOUT` once the provided timeout
+duration has elapsed. The scanner will make every effort to stop promptly
+after the designated timeout duration. However, in some cases, particularly
+with rules containing only a few patterns, the scanner could potentially
+continue running for a longer period than the specified timeout.
 
 ------
 
@@ -830,6 +853,13 @@ enum YRX_RESULT yrx_scanner_set_global_json(
     const char *ident,
     const char *json_value);
 ```
+
+Sets the value of a global variable. The variable must have been previously
+defined by calling any of
+the [yrx_compiler_define_global_xxxx](#yrx_compiler_define_global_xxxx)
+functions, and the type of the new value must match the type of the variable
+as it was defined. The variable will retain the new value in subsequent scans,
+unless this function is called again for setting a new value.
 
 ------
 
@@ -948,29 +978,6 @@ See also:
 
 ------
 
-### YRX_ON_MATCHING_RULE
-
-```c
-typedef void (*YRX_ON_MATCHING_RULE)(
-    const struct YRX_RULE *rule,
-    void *user_data);
-```
-
-Callback function passed to the scanner
-via [yrx_scanner_on_matching_rule](#yrx_on_matching_rule), which receives
-notifications about matching rules.
-
-The callback receives a pointer to the matching rule, represented by a
-[YRX_RULE](#yrx_rule) structure. This pointer is guaranteed to be valid while
-the callback function is being executed, but it may be freed after the callback
-function returns, so you cannot use the pointer outside the callback.
-
-It also receives the `user_data` pointer that was passed to
-[yrx_scanner_on_matching_rule](#yrx_scanner_on_matching_rule), which can point
-to arbitrary data owned by the user.
-
-------
-
 ### YRX_RULE
 
 Represents a single YARA rule. The callback function passed to the scanner
@@ -1017,7 +1024,7 @@ valid UTF-8 string.
 ### yrx_rule_iter_metadata
 
 ```c
-struct YRX_METADATA *yrx_rule_iter_metadata(
+enum YRX_RESULT yrx_rule_iter_metadata(
     const struct YRX_RULE *rule,
     YRX_METADATA_CALLBACK callback,
     void *user_data);
@@ -1032,14 +1039,14 @@ callback function.
 ### yrx_rule_iter_patterns
 
 ```c
-struct YRX_PATTERNS *yrx_rule_iter_patterns(
+enum YRX_RESULT yrx_rule_iter_patterns(
     const struct YRX_RULE *rule,
     YRX_PATTERN_CALLBACK callback,
     void *user_data);
 ```
 
 Iterates over the patterns in a rule, calling the callback with a pointer
-to a [YRX_PATTERN](#yrx_pattern) structure for each pattern.
+to a [YRX_PATTERN](#yrx_pattern) structure for each pattern, except private ones.
 
 The `user_data` pointer can be used to provide additional context to your
 callback function.
@@ -1076,7 +1083,7 @@ Returns the identifier of the pattern represented by `pattern`.
 
 Arguments `ident` and `len` are output parameters that receive pointers to a
 `const uint8_t*` and `size_t`, where this function will leave a pointer
-to the patterns's identifier and its length, respectively. The identifier is
+to the pattern's identifier and its length, respectively. The identifier is
 **NOT** null-terminated, you must use the returned `len` as the size of the
 identifier. The `*ident` pointer will be valid as long as
 the [YRX_RULES](#yrx_rules) object that contains the rule defining this pattern
@@ -1092,7 +1099,7 @@ enum YRX_RESULT yrx_pattern_iter_matches(
 ```
 
 Iterates over the matches of a pattern, calling the callback with a pointer
-to a [YRX_MATCH](#yrx_match) structure for each pattern.
+to a [YRX_MATCH](#yrx_match) structure for each match.
 
 The `user_data` pointer can be used to provide additional context to your
 callback function.
@@ -1101,8 +1108,9 @@ callback function.
 
 ### YRX_MATCH
 
-An individual match found for a pattern. The [YRX_PATTERN](#yrx_pattern)
-object has a pointer to an array of these structures.
+An individual match found for a pattern. You will get a pointer to one of these
+structures from the callback passed
+to [yrx_pattern_iter_matches](#yrx_pattern_iter_matches).
 
 ```c
 typedef struct YRX_MATCH {
@@ -1152,7 +1160,7 @@ typedef enum YRX_METADATA_TYPE {
     YRX_BOOLEAN,
     YRX_STRING,
     YRX_BYTES,
-} YRX_METADATA_VALUE_TYPE;
+} YRX_METADATA_TYPE;
 ```
 
 ------
@@ -1166,7 +1174,7 @@ typedef union YRX_METADATA_VALUE {
     int64_t i64;
     double f64;
     bool boolean;
-    char *string;
+    const char *string;
     struct YRX_METADATA_BYTES bytes;
 } YRX_METADATA_VALUE;
 ```
@@ -1182,7 +1190,7 @@ typedef struct YRX_METADATA_BYTES {
     // Number of bytes.
     size_t length;
     // Pointer to the bytes.
-    uint8_t *data;
+    const uint8_t *data;
 } YRX_METADATA_BYTES;
 ```
 
@@ -1212,6 +1220,9 @@ typedef enum YRX_RESULT {
     // An error indicating that some of the strings passed to a function is
     // not valid UTF-8.
     YRX_INVALID_UTF8,
+    // An error indicating that a scanner that was already in block scanning
+    // mode has been used as a standard scanner.
+    YRX_INVALID_STATE,
     // An error occurred while serializing/deserializing YARA rules.
     YRX_SERIALIZATION_ERROR,
     // An error returned when a rule doesn't have any metadata.
@@ -1232,7 +1243,7 @@ typedef void (*YRX_CONSOLE_CALLBACK)(
 Callback function passed to [yrx_scanner_on_console_log](#yrx_scanner_on_console_log).
 
 The callback is invoked every time a rule uses the `console.log(..)` function, and
-receives a pointer to the message being logged.This pointer is guaranteed to be valid
+receives a pointer to the message being logged. This pointer is guaranteed to be valid
 while the callback function is being executed, but it may be freed after the callback
 function returns, so you cannot use the pointer outside the callback.
 
@@ -1399,7 +1410,7 @@ Destroys a `YRX_BUFFER` object.
 ### yrx_finalize
 
 ```c
-void yrx_finalize();
+void yrx_finalize(void);
 ```
 
 Finalizes YARA-X.
