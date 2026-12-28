@@ -29,7 +29,7 @@ import "pe"
 
 rule single_section {
     condition:
-        pe.number_of_sections == 1
+        pe.sections.len() == 1
 }
 
 rule control_panel_applet {
@@ -83,27 +83,30 @@ none of the functions matches.
 
 Returns the index into the `export_details` array for the first exported
 function that has the given ordinal number. The result is `undefined` if no
-function exists with such an ordinal exists.
+function with such an ordinal exists.
 
 ### imports(dll_name)
 
 Returns the number of functions that the PE imports from the given DLL. The
 DLL name is case-insensitive.
 
+This function, like all the variants of `imports` that don't have a `type`
+argument, takes into account standard imports only, not the delayed ones.
+
 ### imports(dll_name, fn_name)
 
-Returns true if the PE imports the given function from the given DLL. The DLL
-name is case-insensitive, but the function name is case-sensitive.
+Returns true if the PE imports the given function from the given DLL. Both the
+DLL name and the function name are case-insensitive.
 
 ### imports(dll_name, ordinal)
 
-Returns true if the PE imports the given function by ordinal from the given DLL.
-The DLL name is case-insensitive.
+Returns the number of functions that the PE imports by the given ordinal from the
+given DLL. The DLL name is case-insensitive.
 
 ### imports(dll_regex, fn_regex)
 
 Returns the number of functions imported by the PE where the DLL name matches
-`dll_regexp` and the function name matches `fn_regexp`. Both arguments are
+`dll_regex` and the function name matches `fn_regex`. Both arguments are
 case-sensitive, unless you use the `/i` modifier in the regexp.
 
 #### Example
@@ -119,9 +122,9 @@ rule ProcessMemory {
 
 ### imports(type, dll_name, fn_name)
 
-Returns true if the PE imports `fn_name` from `dll_name`. The DLL
-name is case-insensitive. `type` allows to specify the kind of imports should be
-taken into account, the allowed values are:
+Returns true if the PE imports `fn_name` from `dll_name`. Both `dll_name` and
+`fn_name` are case-insensitive. `type` allows to specify the kind of imports that
+should be taken into account, the allowed values are:
 
 |                      |                                   |
 |----------------------|-----------------------------------|
@@ -139,6 +142,22 @@ rule ProcessMemory {
         pe.imports(pe.IMPORT_DELAYED, "kernel32.dll", "WriteProcessMemory")
 }
 ```
+
+### imports(type, dll_name)
+
+Like `imports(dll_name)`, but only takes into account the imports of the given
+`type`. See [imports(type, dll_name, fn_name)](#importstype-dll_name-fn_name)
+for the allowed values.
+
+### imports(type, dll_name, ordinal)
+
+Returns true if the PE imports the function with the given ordinal from
+`dll_name`, taking into account only the imports of the given `type`.
+
+### imports(type, dll_regex, fn_regex)
+
+Like `imports(dll_regex, fn_regex)`, but only takes into account the imports of
+the given `type`.
 
 ### import_rva(dll_name, fn_name)
 
@@ -201,12 +220,14 @@ rule WrongChecksum {
 ### section_index(name)
 
 Returns the index into the `sections` array for the section that has the given
-name. The `name` argument is case-sensitive.
+name. The `name` argument is case-sensitive. The result is `undefined` if no
+section has that name.
 
 ### section_index(offset)
 
 Returns the index into the `sections` array for the section that contains
-the given file offset.
+the given file offset. The result is `undefined` if the offset is outside of
+all sections.
 
 ### imphash()
 
@@ -259,15 +280,16 @@ rule English {
 ### rich_signature.version(version, [toolid])
 
 The PE rich signature contains information about the tools involved in the
-creation of the PE file. This function returns the number of tools that
-matches the given version and toolid, where toolid is optional.
+creation of the PE file. This function returns how many times the tools with
+the given version and toolid were used, where toolid is optional. The result is
+the sum of the `times` field of every matching entry in `rich_signature.tools`.
 
 #### Example
 
 ```
 import "pe"
 
-rule WrongChecksum {
+rule RichSignatureVersion {
     condition:
         pe.rich_signature.version(24215, 261) == 61
 }
@@ -320,16 +342,16 @@ is required while version is optional.
 | pointer_to_symbol_table              | integer                         | File offset of symbol table                      |
 | win32_version_value                  | integer                         | Win32 version                                    |
 | number_of_symbols                    | integer                         | Number of symbols                                |
-| number_of_rva_and_sizes              | integer                         | Number of                                        |
-| number_of_sections                   | integer                         | Length of `sections`                             |
+| number_of_rva_and_sizes              | integer                         | Number of entries in the data directory          |
+| number_of_sections                   | integer                         | Deprecated, use `sections.len()`                 |
 | number_of_imported_functions         | integer                         | Total number of imported functions               |
 | number_of_delayed_imported_functions | integer                         | Total number of delayed imported functions       |
-| number_of_resources                  | integer                         | Length of `resources`                            |
+| number_of_resources                  | integer                         | Deprecated, use `resources.len()`                |
 | number_of_version_infos              | integer                         | Length of `version_info_list`                    |
 | number_of_imports                    | integer                         | Length of `import_details`                       |
 | number_of_delayed_imports            | integer                         | Length of `delayed_import_details`               |
 | number_of_exports                    | integer                         | Length of `export_details`                       |
-| number_of_signatures                 | integer                         | Length of `signatures`                           |
+| number_of_signatures                 | integer                         | Deprecated, use `signatures.len()`               |
 | version_info                         | dictionary                      | Dictionary with PE version information           |
 | version_info_list                    | [KeyValue](#keyvalue) array     | Like `version_info` but as array                 |
 | rich_signature                       | [RichSignature](#richsignature) | Rich signature information                       |
@@ -417,13 +439,6 @@ This is the structure of each item in the `certificates` array.
 |--------|---------|
 | offset | integer |
 | size   | integer |
-
-### VersionInfoEntry
-
-| Field | Type   |
-|-------|--------|
-| key   | string |
-| value | string |
 
 ### Resource
 
@@ -513,11 +528,32 @@ rule NotVerified {
 }
 ```
 
+#### valid_on(timestamp)
+
+Method that returns true if `timestamp`, which must be a Unix timestamp, is between
+`not_before` and `not_after`, both included. This takes into account only the
+validity period of the certificate. Use the `verified` field for knowing if the
+signature is correct.
+
+#### Example
+
+```
+import "pe"
+
+rule CertificateValidOnPETimestamp {
+    condition:
+        for any sig in pe.signatures : (
+            sig.valid_on(pe.timestamp)
+        )
+}
+```
+
 ### SignerInfo
 
 | Field        | Type                              |
 |--------------|-----------------------------------|
 | program_name | string                            |
+| more_info    | string                            |
 | digest       | string                            |
 | digest_alg   | string                            |
 | chain        | [Certificate](#certificate) array |
@@ -619,14 +655,14 @@ rule WdmDriver {
 | IMAGE_DIRECTORY_ENTRY_BASERELOC      | 5      |
 | IMAGE_DIRECTORY_ENTRY_DEBUG          | 6      |
 | IMAGE_DIRECTORY_ENTRY_COPYRIGHT      | 7      |
-| IMAGE_DIRECTORY_ENTRY_ARCHITECTURE   | 8      |
-| IMAGE_DIRECTORY_ENTRY_GLOBALPTR      | 9      |
-| IMAGE_DIRECTORY_ENTRY_TLS            | 10     |
-| IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG    | 11     |
-| IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT   | 12     |
-| IMAGE_DIRECTORY_ENTRY_IAT            | 13     |
-| IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT   | 14     |
-| IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR | 15     |
+| IMAGE_DIRECTORY_ENTRY_ARCHITECTURE   | 7      |
+| IMAGE_DIRECTORY_ENTRY_GLOBALPTR      | 8      |
+| IMAGE_DIRECTORY_ENTRY_TLS            | 9      |
+| IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG    | 10     |
+| IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT   | 11     |
+| IMAGE_DIRECTORY_ENTRY_IAT            | 12     |
+| IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT   | 13     |
+| IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR | 14     |
 
 ### ImportFlags
 
@@ -732,42 +768,42 @@ https://learn.microsoft.com/en-us/windows/win32/menurc/resource-types?redirected
 
 ### SectionCharacteristics
 
-| Name                           | Number |
-|--------------------------------|--------|
-| SECTION_NO_PAD                 | 1      |
-| SECTION_CNT_CODE               | 2      |
-| SECTION_CNT_INITIALIZED_DATA   | 3      |
-| SECTION_CNT_UNINITIALIZED_DATA | 4      |
-| SECTION_LNK_OTHER              | 5      |
-| SECTION_LNK_INFO               | 6      |
-| SECTION_LNK_REMOVE             | 7      |
-| SECTION_LNK_COMDAT             | 8      |
-| SECTION_NO_DEFER_SPEC_EXC      | 9      |
-| SECTION_GPREL                  | 10     |
-| SECTION_ALIGN_1BYTES           | 11     |
-| SECTION_ALIGN_2BYTES           | 12     |
-| SECTION_ALIGN_4BYTES           | 13     |
-| SECTION_ALIGN_8BYTES           | 14     |
-| SECTION_ALIGN_16BYTES          | 15     |
-| SECTION_ALIGN_32BYTES          | 16     |
-| SECTION_ALIGN_64BYTES          | 17     |
-| SECTION_ALIGN_128BYTES         | 18     |
-| SECTION_ALIGN_256BYTES         | 19     |
-| SECTION_ALIGN_512BYTES         | 20     |
-| SECTION_ALIGN_1024BYTES        | 21     |
-| SECTION_ALIGN_2048BYTES        | 22     |
-| SECTION_ALIGN_4096BYTES        | 23     |
-| SECTION_ALIGN_8192BYTES        | 24     |
-| SECTION_ALIGN_MASK             | 25     |
-| SECTION_LNK_NRELOC_OVFL        | 26     |
-| SECTION_MEM_DISCARDABLE        | 27     |
-| SECTION_MEM_NOT_CACHED         | 28     |
-| SECTION_MEM_NOT_PAGED          | 29     |
-| SECTION_MEM_SHARED             | 30     |
-| SECTION_MEM_EXECUTE            | 31     |
-| SECTION_MEM_READ               | 32     |
-| SECTION_MEM_WRITE              | 33     |
-| SECTION_SCALE_INDEX            | 34     |
+| Name                           | Number     |
+|--------------------------------|------------|
+| SECTION_NO_PAD                 | 0x00000008 |
+| SECTION_CNT_CODE               | 0x00000020 |
+| SECTION_CNT_INITIALIZED_DATA   | 0x00000040 |
+| SECTION_CNT_UNINITIALIZED_DATA | 0x00000080 |
+| SECTION_LNK_OTHER              | 0x00000100 |
+| SECTION_LNK_INFO               | 0x00000200 |
+| SECTION_LNK_REMOVE             | 0x00000800 |
+| SECTION_LNK_COMDAT             | 0x00001000 |
+| SECTION_NO_DEFER_SPEC_EXC      | 0x00004000 |
+| SECTION_GPREL                  | 0x00008000 |
+| SECTION_ALIGN_1BYTES           | 0x00100000 |
+| SECTION_ALIGN_2BYTES           | 0x00200000 |
+| SECTION_ALIGN_4BYTES           | 0x00300000 |
+| SECTION_ALIGN_8BYTES           | 0x00400000 |
+| SECTION_ALIGN_16BYTES          | 0x00500000 |
+| SECTION_ALIGN_32BYTES          | 0x00600000 |
+| SECTION_ALIGN_64BYTES          | 0x00700000 |
+| SECTION_ALIGN_128BYTES         | 0x00800000 |
+| SECTION_ALIGN_256BYTES         | 0x00900000 |
+| SECTION_ALIGN_512BYTES         | 0x00A00000 |
+| SECTION_ALIGN_1024BYTES        | 0x00B00000 |
+| SECTION_ALIGN_2048BYTES        | 0x00C00000 |
+| SECTION_ALIGN_4096BYTES        | 0x00D00000 |
+| SECTION_ALIGN_8192BYTES        | 0x00E00000 |
+| SECTION_ALIGN_MASK             | 0x00F00000 |
+| SECTION_LNK_NRELOC_OVFL        | 0x01000000 |
+| SECTION_MEM_DISCARDABLE        | 0x02000000 |
+| SECTION_MEM_NOT_CACHED         | 0x04000000 |
+| SECTION_MEM_NOT_PAGED          | 0x08000000 |
+| SECTION_MEM_SHARED             | 0x10000000 |
+| SECTION_MEM_EXECUTE            | 0x20000000 |
+| SECTION_MEM_READ               | 0x40000000 |
+| SECTION_MEM_WRITE              | 0x80000000 |
+| SECTION_SCALE_INDEX            | 0x00000001 |
 
 ### Subsystem
 
