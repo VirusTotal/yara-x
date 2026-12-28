@@ -18180,6 +18180,7 @@ signatures:
         not_after: 1917023545  # 2030-09-30 18:32:25 UTC
     countersignatures:
       - verified: true
+        sign_time: 1700693815  # 2023-11-22 22:56:55 UTC
         digest: "156b0ab3ff8f0599afe7acb19434dd26f1a87698f43c4a3fa80d22e5e59c481c"
         digest_alg: "sha256"
         chain:
@@ -18279,6 +18280,7 @@ signatures:
         not_after: 1917023545  # 2030-09-30 18:32:25 UTC
     countersignatures:
       - verified: true
+        sign_time: 1703480478  # 2023-12-25 05:01:18 UTC
         digest: "2147aea8471f772ea10df4b2242e09bf62a9a8be287cb782a52567bda91e4740"
         digest_alg: "sha256"
         chain:

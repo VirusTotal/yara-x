@@ -4,7 +4,7 @@ use const_oid::ObjectIdentifier;
 use const_oid::db::{rfc4519, rfc5912};
 
 use der_parser::asn1_rs::{
-    Any, FromBer, FromDer, OptTaggedParser, ParseResult,
+    Any, FromBer, FromDer, GeneralizedTime, OptTaggedParser, ParseResult,
 };
 use der_parser::ber::*;
 use der_parser::error::Error::BerValueError;
@@ -13,7 +13,7 @@ use der_parser::nom;
 use der_parser::nom::Err::Incomplete;
 use der_parser::nom::Parser;
 use der_parser::nom::branch::alt;
-use der_parser::nom::combinator::{consumed, map_res};
+use der_parser::nom::combinator::{consumed, map_res, opt};
 use der_parser::num_bigint::BigUint;
 use der_parser::{Oid, asn1_rs};
 
@@ -644,6 +644,7 @@ impl TryFrom<&Any<'_>> for SpcSpOpusInfo {
 pub struct TstInfo<'a> {
     pub hash_algorithm: AlgorithmIdentifier<'a>,
     pub hashed_message: &'a [u8],
+    pub gen_time: Option<GeneralizedTime>,
 }
 
 impl<'a> TstInfo<'a> {
@@ -661,9 +662,15 @@ impl<'a> TstInfo<'a> {
             let (remainder, (hash_algorithm, hashed_message)) =
                 Self::parse_message_imprint(remainder)?;
 
+            let (remainder, _serial_number) = parse_ber_integer(remainder)?;
+            // The time is not required, a time that can't be parsed doesn't
+            // make the whole structure invalid.
+            let (remainder, gen_time) =
+                opt(GeneralizedTime::from_ber).parse(remainder)?;
+
             // Ignore the remaining fields, we don't need them.
 
-            Ok((remainder, Self { hash_algorithm, hashed_message }))
+            Ok((remainder, Self { hash_algorithm, hashed_message, gen_time }))
         })(input)
     }
 
@@ -738,6 +745,37 @@ mod tests {
                 SignedData::parse_inner(&data).unwrap();
             assert!(remainder.is_empty());
             assert_eq!(signed_data.version, 1);
+        }
+    }
+
+    #[test]
+    fn tst_info_gen_time() {
+        #[rustfmt::skip]
+        let head = [
+            // version (1), policy (1.2.3).
+            0x02, 0x01, 0x01, 0x06, 0x02, 0x2a, 0x03,
+            // messageImprint with a SHA-256 algorithm identifier.
+            0x30, 0x10, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+            0x03, 0x04, 0x02, 0x01, 0x04, 0x01, 0xaa,
+            // serialNumber (1).
+            0x02, 0x01, 0x01,
+        ];
+
+        // Times with more than three fractional digits are not supported
+        // by `asn1-rs`, but the rest of the structure must be parsed.
+        for (time, supported) in [
+            ("20231020030433Z", true),
+            ("20231020030433.391Z", true),
+            ("20231020030433.3915Z", false),
+        ] {
+            let mut data = vec![0x30, (head.len() + 2 + time.len()) as u8];
+            data.extend(head);
+            data.extend([0x18, time.len() as u8]);
+            data.extend(time.as_bytes());
+
+            let tst = TstInfo::from_ber(&data).unwrap();
+            assert_eq!(tst.hashed_message, [0xaa]);
+            assert_eq!(tst.gen_time.is_some(), supported);
         }
     }
 
