@@ -257,7 +257,7 @@ pub struct ScanContext<'r, 'd> {
     /// Hash map that contains the protobuf messages returned by YARA modules.
     /// Keys are the fully qualified protobuf message name, and values are
     /// the message returned by the main function of the corresponding module.
-    pub(crate) module_outputs: FxHashMap<String, Box<dyn MessageDyn>>,
+    pub(crate) module_outputs: FxHashMap<String, Rc<dyn MessageDyn>>,
     /// Hash map that contains the protobuf messages that has been explicitly
     /// provided by the user to be used as module outputs during the next scan
     /// operation. Keys are the fully qualified protobuf message names, and
