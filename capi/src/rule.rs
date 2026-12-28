@@ -194,7 +194,7 @@ pub type YRX_PATTERN_CALLBACK = Option<
 >;
 
 /// Iterates over the patterns in a rule, calling the callback with a pointer
-/// to a [`YRX_PATTERN`] structure for each pattern.
+/// to a [`YRX_PATTERN`] structure for each pattern, except private ones.
 ///
 /// The `user_data` pointer can be used to provide additional context to your
 /// callback function.

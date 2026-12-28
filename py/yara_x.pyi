@@ -111,7 +111,7 @@ class Compiler:
         with some YARA rule that uses the variable. The variable will retain its
         initial value when the [`Rules`] are used for scanning data, however
         each scanner can change the variable's value by calling
-        [`crate::Scanner::set_global`].
+        [`Scanner::set_global`].
 
         The type of `value` must be: bool, str, bytes, int, float or dict. When
         the value is a dict, keys must be of type string and valid YARA identifiers
@@ -231,7 +231,7 @@ class IgnoredRule:
     r"""
     Names and reasons for any ignored rules during compilation.
 
-    See [`Compiler::ignore_invalid_rules] for details.
+    See [`Compiler::ignore_invalid_rules`] for details.
     """
     @property
     def name(self) -> str:
@@ -361,14 +361,14 @@ class Scanner:
         r"""
         Sets the value of a global variable.
 
-        The variable must has been previously defined by calling
+        The variable must have been previously defined by calling
         [`Compiler::define_global`], and the type it has during the definition
         must match the type of the new value.
 
         The variable will retain the new value in subsequent scans, unless this
         function is called again for setting a new value.
 
-        The type of `value` must be: `bool`, `str`, `bytes`, `int` or `float`.
+        The type of `value` must be: `bool`, `str`, `bytes`, `int`, `float` or `dict`.
 
         # Raises
 
@@ -586,6 +586,11 @@ class Rules:
     def deserialize_from(file: BinaryIO) -> Rules:
         r"""
         Deserializes rules from a file-like object.
+
+        As long as the content was produced by `serialize_into` you are safe.
+        But you should never attempt to deserialize content that was produced
+        or could have been manipulated by a third party. This implies a
+        security risk and your program may panic while scanning.
         """
         ...
 

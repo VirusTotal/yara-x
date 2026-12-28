@@ -232,7 +232,7 @@ impl<'src> From<&'src [u8]> for SourceCode<'src> {
 /// Compiles a YARA source code.
 ///
 /// This function receives any type that implements the `Into<SourceCode>` trait,
-/// which includes `&str`, `String` and [`SourceCode`] and produces compiled
+/// which includes `&str`, `&[u8]` and [`SourceCode`] and produces compiled
 /// [`Rules`] that can be passed later to the scanner.
 ///
 /// # Example
@@ -593,7 +593,8 @@ impl<'a> Compiler<'a> {
     ///
     /// When an `include` statement is found, the compiler looks for the included
     /// file in the directories added with this function, in the order they were
-    /// added.
+    /// added. If the statement is in a file that was itself included, the directory
+    /// that contains that file goes first.
     ///
     /// If this function is not called, the compiler will only look for included
     /// files in the current directory.

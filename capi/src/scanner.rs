@@ -519,7 +519,7 @@ pub unsafe extern "C" fn yrx_scanner_finish(
 }
 
 /// Sets a callback function that is called by the scanner for each rule that
-/// matched during a scan.
+/// matched during a scan, except private rules.
 ///
 /// The `user_data` pointer can be used to provide additional context to your
 /// callback function. If the callback is not set, the scanner doesn't notify

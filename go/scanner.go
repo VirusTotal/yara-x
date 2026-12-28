@@ -119,7 +119,7 @@ var ErrTimeout = errors.New("timeout")
 
 // SetGlobal sets the value of a global variable.
 //
-// The variable must has been previously defined by calling [Compiler.DefineGlobal]
+// The variable must have been previously defined by calling [Compiler.DefineGlobal]
 // and the type it has during the definition must match the type of the new
 // value.
 //
@@ -305,7 +305,7 @@ func (s *Scanner) ScanFile(path string) (*ScanResults, error) {
 // the time spent in matching patterns declared by the rule, and the time
 // spent evaluating the rule's condition.
 //
-// See [Scanner.MostExpensiveRules].
+// See [Scanner.SlowestRules].
 type ProfilingInfo struct {
 	Namespace           string
 	Rule                string

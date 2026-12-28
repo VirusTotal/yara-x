@@ -327,7 +327,7 @@ impl<'r> Scanner<'r> {
 
     /// Sets the maximum number of matches per pattern.
     ///
-    /// When some pattern reaches the maximum number of patterns it won't
+    /// When some pattern reaches the maximum number of matches it won't
     /// produce more matches.
     pub fn max_matches_per_pattern(&mut self, n: usize) -> &mut Self {
         self.ctx_mut().tracker.pattern_matches.max_matches_per_pattern(n);

@@ -57,7 +57,7 @@ use crate::{Rules, ScanError, ScanResults, Variable};
 ///    all the scanned data during the evaluation of the rule's condition,
 ///    something that can't be guaranteed in block scanning mode. The hash
 ///    functions return `undefined` in block scanning mode, even when all the
-///    data is passed in a single block.
+///    data is passed in a single block, except when they receive a string.
 /// 3) Built-in functions like `uint8`, `uint16`, `uint32`, etc., have the
 ///    same limitation. They also return `undefined` in block scanning mode.
 /// 4) The `filesize` keyword returns `undefined` in block scanning mode.
@@ -290,7 +290,7 @@ impl<'r> Scanner<'r> {
 
     /// Sets the maximum number of matches per pattern.
     ///
-    /// When some pattern reaches the maximum number of patterns it won't
+    /// When some pattern reaches the maximum number of matches it won't
     /// produce more matches.
     pub fn max_matches_per_pattern(&mut self, n: usize) -> &mut Self {
         self.scanner.max_matches_per_pattern(n);

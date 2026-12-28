@@ -160,7 +160,8 @@ func MaxWarnings(n int) CompileOption {
 //
 // When an `include` statement is found, the compiler looks for the included
 // file in the directories specified by this option, in the order they were
-// specified.
+// specified. If the statement is in a file that was itself included, the
+// directory that contains that file goes first.
 //
 // If this option is not used, the compiler will only look for included files
 // in the current directory.
@@ -194,7 +195,7 @@ type SourceOption func(opt *sourceOptions) error
 //
 // Example:
 //
-//	c := NewCompiler()
+//	c, _ := NewCompiler()
 //	c.AddSource("rule some_rule { condition: true }", WithOrigin("some_file.yar"))
 func WithOrigin(origin string) SourceOption {
 	return func(opts *sourceOptions) error {
@@ -388,7 +389,7 @@ func (c *Compiler) initialize() error {
 //
 // Examples:
 //
-//	c := NewCompiler()
+//	c, _ := NewCompiler()
 //	c.AddSource("rule foo { condition: true }")
 //	c.AddSource("rule bar { condition: true }")
 //	c.AddSource("rule baz { condition: true }", WithOrigin("baz.yar"))
@@ -495,7 +496,7 @@ func (c *Compiler) banModule(module, error_title, error_message string) {
 //
 // Examples:
 //
-//	c := NewCompiler()
+//	c, _ := NewCompiler()
 //	// Add some rule named "foo" under the default namespace
 //	c.AddSource("rule foo { condition: true }")
 //

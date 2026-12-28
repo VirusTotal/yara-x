@@ -350,7 +350,7 @@ pub mod mods {
     /// of them are used by one or more fields in the main structure.
     ///
     pub use super::protos::vba;
-    /// Data structure returned by the `macho` module.
+    /// Data structure returned by the `vba` module.
     pub use super::protos::vba::Vba;
 
     /// Data structures defined by the `pe` module.

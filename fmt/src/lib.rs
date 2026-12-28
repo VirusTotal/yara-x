@@ -1,6 +1,6 @@
 /*! A code formatter for YARA rules
 
-This crate implements a code format for YARA in the spirit of other tools like
+This crate implements a code formatter for YARA in the spirit of other tools like
 `rustfmt` and `gofmt`.
 
 # Usage
@@ -174,15 +174,15 @@ impl Formatter {
         self
     }
 
-    /// Specify if the section definitions must be aligned.
+    /// Specify if the section headers must be indented.
     ///
     /// If true, the section headers look like this...
     ///
     /// ```text
     /// rule test {
     ///   strings:
-    ///     $short = "foo"
-    ///     $very_long = "bar"
+    ///     $short       = "foo"
+    ///     $very_long   = "bar"
     ///     $even_longer = "baz"
     ///   condition:
     ///     ...
@@ -208,15 +208,15 @@ impl Formatter {
         self
     }
 
-    /// Specify if the section contents must be aligned.
+    /// Specify if the section contents must be indented.
     ///
     /// If true, the section contents look like this...
     ///
     /// ```text
     /// rule test {
     ///   strings:
-    ///     $short = "foo"
-    ///     $very_long = "bar"
+    ///     $short       = "foo"
+    ///     $very_long   = "bar"
     ///     $even_longer = "baz"
     ///   condition:
     ///     ...
@@ -325,7 +325,6 @@ impl Formatter {
     ///
     /// ```text
     /// rule test {
-    ///
     ///   meta:
     ///     foo = "bar"
     ///
@@ -334,7 +333,7 @@ impl Formatter {
     /// }
     /// ```
     ///
-    /// The default value is `false`.
+    /// The default value is `true`.
     pub fn empty_line_before_section_header(mut self, yes: bool) -> Self {
         self.empty_line_before_section_header = yes;
         self
