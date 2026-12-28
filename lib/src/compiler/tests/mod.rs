@@ -2691,6 +2691,34 @@ fn test_unicode_class_too_large() {
 }
 
 #[test]
+fn test_atom_checks() {
+    let rules = compile(
+        r#"
+        rule test {
+            strings:
+                $a = "abcdefgh"
+                $b = { 00 00 ?F 61 62 63 64 ?? }
+                $c = "abcdefgh" nocase
+            condition:
+                #a == 1 and #b == 1 and #c == 2
+        }
+        "#,
+    )
+    .unwrap();
+
+    let bytes = rules.serialize().unwrap();
+    for rules in [rules, Rules::deserialize(bytes).unwrap()] {
+        assert!(rules.atoms().iter().any(|atom| atom.check().is_some()));
+
+        // The first occurrence has the right suffix but the wrong middle.
+        // The last one is truncated.
+        let data = b"abcdxxgh\0\0\xafabcd!ABCDefGHabcdefghabcd";
+        let mut scanner = Scanner::new(&rules);
+        assert_eq!(scanner.scan(data).unwrap().matching_rules().len(), 1);
+    }
+}
+
+#[test]
 fn test_best_atom_past_u16_max() {
     // Wide literal: 32,769 `'a'`s expand to 65,538 bytes in UTF-16LE before
     // `"1234"`.

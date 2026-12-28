@@ -22,7 +22,7 @@ use crate::compiler::report::CodeLoc;
 use crate::compiler::warnings::Warning;
 use crate::compiler::{
     IdentId, Imports, LiteralId, LiteralSetId, NamespaceId, PatternId,
-    RegExpId, RegExpSetId, RuleId, SubPattern, SubPatternId,
+    RegExpId, RegExpSetId, RuleId, SubPattern, SubPatternFlags, SubPatternId,
 };
 use crate::models::PatternKind;
 use crate::re::{BckCodeLoc, FwdCodeLoc, RegexpAtom};
@@ -439,6 +439,7 @@ impl Rules {
         }
 
         rules.init_regexp_caches();
+        rules.init_atom_checks();
 
         Ok(rules)
     }
@@ -691,6 +692,55 @@ impl Rules {
     #[inline]
     pub(crate) fn ac_automaton(&self) -> &AhoCorasick {
         &self.ac
+    }
+
+    /// Most atom matches are false positives. Keep two more bytes of the
+    /// pattern next to each atom so we can rule out most of these matches
+    /// without looking up the whole pattern.
+    pub(super) fn init_atom_checks(&mut self) {
+        let checks: Vec<_> =
+            self.atoms.iter().map(|atom| self.find_atom_check(atom)).collect();
+
+        for (atom, check) in self.atoms.iter_mut().zip(checks) {
+            atom.check = check;
+        }
+    }
+
+    /// Returns two bytes that must appear in the data for every match of the
+    /// pattern where `atom` was extracted, and their offset in the pattern.
+    ///
+    /// Returns `None` if there are no such bytes, except those in the atom.
+    fn find_atom_check(&self, atom: &SubPatternAtom) -> Option<(u8, [u8; 2])> {
+        let (_, pattern) = self.get_sub_pattern(atom.sub_pattern_id);
+        let (pattern, mask) = match pattern {
+            SubPattern::Literal { pattern, flags, .. }
+            | SubPattern::LiteralChainHead { pattern, flags, .. }
+            | SubPattern::LiteralChainTail { pattern, flags, .. }
+                if !flags.contains(SubPatternFlags::Nocase) =>
+            {
+                (*pattern, None)
+            }
+            SubPattern::LiteralWithMask { pattern, mask, .. } => {
+                (*pattern, Some(self.literal_pool.get_bytes(*mask)?))
+            }
+            _ => return None,
+        };
+        let bytes = self.literal_pool.get_bytes(pattern)?;
+        let start = atom.backtrack();
+        let end = start + atom.len();
+
+        // Start by the end of the pattern. Bytes that are next to the atom are
+        // often related to it (e.g: in text or code) and discard less false
+        // positives. The offset must fit in a `u8`.
+        for (i, &pair) in bytes.array_windows().take(256).enumerate().rev() {
+            if (i + 2 <= start || i >= end)
+                && mask.is_none_or(|m| m.get(i..i + 2) == Some(&[0xff; 2]))
+            {
+                return Some((i as u8, pair));
+            }
+        }
+
+        None
     }
 
     pub(crate) fn build_ac_automaton(&mut self) {
@@ -1190,12 +1240,29 @@ pub(crate) struct SubPatternAtom {
     fwd_code: Option<FwdCodeLoc>,
     /// The index within `re_code` where the backward code for this atom starts.
     bck_code: Option<BckCodeLoc>,
+    /// Two bytes that must be found at some offset from the start of the
+    /// pattern. See [`Rules::init_atom_checks`].
+    #[serde(skip)]
+    check: Option<(u8, [u8; 2])>,
 }
 
 impl SubPatternAtom {
+    /// Returns an offset from the start of the pattern, and the two bytes that
+    /// must appear at that offset, if known.
+    #[inline]
+    pub(crate) fn check(&self) -> Option<(u8, [u8; 2])> {
+        self.check
+    }
+
     #[inline]
     pub(crate) fn from_atom(sub_pattern_id: SubPatternId, atom: Atom) -> Self {
-        Self { sub_pattern_id, atom, bck_code: None, fwd_code: None }
+        Self {
+            sub_pattern_id,
+            atom,
+            bck_code: None,
+            fwd_code: None,
+            check: None,
+        }
     }
 
     pub(crate) fn from_regexp_atom(
@@ -1207,6 +1274,7 @@ impl SubPatternAtom {
             atom: value.atom,
             fwd_code: value.fwd_code,
             bck_code: value.bck_code,
+            check: None,
         }
     }
 

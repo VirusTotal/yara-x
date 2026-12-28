@@ -883,6 +883,15 @@ impl ScanContext<'_, '_> {
             return;
         };
 
+        if let Some((offset, bytes)) = atom.check()
+            && scanned_data
+                .get(atom_pos + usize::from(offset)..)
+                .and_then(|s| s.first_chunk())
+                != Some(&bytes)
+        {
+            return;
+        }
+
         let sub_pattern_id = atom.sub_pattern_id();
         let (pattern_id, sub_pattern) =
             &self.compiled_rules.get_sub_pattern(sub_pattern_id);
