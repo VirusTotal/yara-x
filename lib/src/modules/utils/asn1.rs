@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use const_oid::ObjectIdentifier;
-use const_oid::db::{rfc4519, rfc5912};
+use const_oid::db::{rfc3280, rfc4519, rfc5912};
 
 use der_parser::asn1_rs::{
     Any, FromBer, FromDer, GeneralizedTime, OptTaggedParser, ParseResult,
@@ -100,6 +100,7 @@ pub fn oid_to_str(oid: &Oid) -> Cow<'static, str> {
         rfc4519::OU => Cow::Borrowed("OU"),
         rfc4519::ST => Cow::Borrowed("ST"),
         rfc4519::STREET => Cow::Borrowed("street"),
+        rfc3280::EMAIL_ADDRESS => Cow::Borrowed("emailAddress"),
         // OIDs not included in const_oid.
         oid::JURISDICTION_C => Cow::Borrowed("jurisdictionC"),
         oid::JURISDICTION_L => Cow::Borrowed("jurisdictionL"),
@@ -819,5 +820,11 @@ mod tests {
             [0x30, 0x08, 0x06, 0x02, 0x77, 0x01, 0x30, 0x02, 0x04, 0x00];
 
         assert!(SignerInfo::parse_attributes(attrs.as_slice()).is_err());
+    }
+
+    #[test]
+    fn email_address_oid() {
+        let oid = Oid::from(&[1, 2, 840, 113549, 1, 9, 1]).unwrap();
+        assert_eq!(oid_to_str(&oid), "emailAddress");
     }
 }
