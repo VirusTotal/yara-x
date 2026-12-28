@@ -190,6 +190,11 @@ impl WasmModuleBuilder {
         let wasm_symbols = WasmSymbols {
             main_memory,
             check_for_pattern_match,
+            check_for_pattern_range: Self::gen_check_for_pattern_range(
+                &mut module,
+                main_memory,
+                matching_patterns_bitmap_base,
+            ),
             filesize,
             pattern_search_done,
             i64_tmp_a: module.locals.add(I64),
@@ -596,5 +601,45 @@ impl WasmModuleBuilder {
         instr.binop(BinaryOp::I32ShrU);
 
         func.finish(vec![pattern_id], &mut module.funcs)
+    }
+
+    /// Like `pat_range_match`, but for patterns whose bits fit in a single
+    /// 64-bit word. Avoids calling the host for most `of` expressions.
+    fn gen_check_for_pattern_range(
+        module: &mut Module,
+        main_memory: MemoryId,
+        matching_patterns_bitmap_base: GlobalId,
+    ) -> FunctionId {
+        let mut func =
+            FunctionBuilder::new(&mut module.types, &[I32, I64, I64], &[I32]);
+        let offset = module.locals.add(I32);
+        let mask = module.locals.add(I64);
+        let required = module.locals.add(I64);
+        let count = module.locals.add(I64);
+
+        func.func_body()
+            .global_get(matching_patterns_bitmap_base)
+            .local_get(offset)
+            .binop(BinaryOp::I32Add)
+            .load(
+                main_memory,
+                LoadKind::I64 { atomic: false },
+                MemArg { align: 1, offset: 0 },
+            )
+            .local_get(mask)
+            .binop(BinaryOp::I64And)
+            .unop(UnaryOp::I64Popcnt)
+            .local_tee(count)
+            // `0 of them` means none. Compare as unsigned so a negative
+            // quantifier can never be satisfied.
+            .unop(UnaryOp::I64Eqz)
+            .local_get(count)
+            .local_get(required)
+            .binop(BinaryOp::I64GeU)
+            .local_get(required)
+            .unop(UnaryOp::I64Eqz)
+            .select(None);
+
+        func.finish(vec![offset, mask, required], &mut module.funcs)
     }
 }

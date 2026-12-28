@@ -4767,6 +4767,56 @@ fn for_of() {
 }
 
 #[test]
+fn of_pattern_range() {
+    // `$p1` to `$p62` are bits 1 to 62 in the bitmap, but only two of them
+    // match. The patterns around them, `$_first` and `$_last`, match too, but
+    // must not be counted.
+    let patterns: String =
+        (1..63).map(|i| format!(r#"$p{i} = "{i:02}" "#)).collect();
+
+    let test = |condition: &str, data: &[u8], expected: bool| {
+        let src = format!(
+            r#"rule test {{
+                strings:
+                    $_first = "first"
+                    {patterns}
+                    $_last = "last"
+                    $_extra = "extra"
+                condition:
+                    {condition}
+            }}"#
+        );
+        let rules = crate::compile(src.as_str()).unwrap();
+        let matches = crate::Scanner::new(&rules)
+            .scan(data)
+            .unwrap()
+            .matching_rules()
+            .len();
+        assert_eq!(matches == 1, expected, "{condition}");
+    };
+
+    let data = b"first 02 03 last extra";
+
+    test("any of ($p*)", data, true);
+    test("2 of ($p*)", data, true);
+    test("3 of ($p*)", data, false);
+    test("none of ($p*)", data, false);
+    test("int8(0) - 102 of ($p*)", data, false);
+    // `$_first` to `$_last` fill a 64-bit word. With `$_extra` the range doesn't
+    // fit in a word anymore.
+    test("4 of ($_first, $p*, $_last)", data, true);
+    test("5 of ($_first, $p*, $_last)", data, false);
+    test("5 of them", data, true);
+    test("6 of them", data, false);
+
+    let data = b"first last extra";
+
+    test("any of ($p*)", data, false);
+    test("none of ($p*)", data, true);
+    test("int8(0) - 102 of ($p*)", data, true);
+}
+
+#[test]
 fn of_zero_quantifier() {
     // A quantifier of zero means that none of the items match, like `none`,
     // whatever the form of the `of` expression. This is how YARA behaves
