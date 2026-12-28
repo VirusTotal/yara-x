@@ -1,4 +1,5 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
+use std::fmt;
 use std::iter;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -439,6 +440,46 @@ pub(crate) struct Struct {
     is_root: bool,
     /// True if this structure is representing an enum.
     is_enum: bool,
+    /// If present, `fields` is empty and the fields are created from a
+    /// protobuf message the first time they are looked up by index. See
+    /// [`Struct::from_module_output`].
+    #[serde(skip)]
+    lazy_fields: Option<LazyFields>,
+}
+
+/// Fields of a [`Struct`] that are created when they are needed.
+struct LazyFields {
+    msg: Rc<dyn MessageDyn>,
+    fields: Vec<OnceCell<StructField>>,
+}
+
+impl LazyFields {
+    fn get(&self, index: usize) -> Option<&StructField> {
+        let field = self.fields.get(index)?.get_or_init(|| {
+            // The schema is not stored because it's shared with other
+            // structures in the same thread, and this one can be moved to
+            // a different thread together with the scanner.
+            let schema =
+                ProtoStructSchema::get_or_init(&self.msg.descriptor_dyn());
+            StructField {
+                type_value: Struct::field_value(
+                    &schema.fields[index],
+                    Some(self.msg.as_ref()),
+                    false,
+                    false,
+                    schema.syntax,
+                    &mut ProtoBuildCache::default(),
+                ),
+            }
+        });
+        Some(field)
+    }
+}
+
+impl fmt::Debug for LazyFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(&self.fields).finish()
+    }
 }
 
 impl SymbolLookup for Struct {
@@ -464,6 +505,7 @@ impl Struct {
             is_root: false,
             protobuf_type_name: None,
             is_enum: false,
+            lazy_fields: None,
         }
     }
 
@@ -671,14 +713,16 @@ impl Struct {
     /// Get a field by index.
     #[inline]
     pub fn field_by_index(&self, index: usize) -> Option<&StructField> {
-        self.fields.get(index)
+        match &self.lazy_fields {
+            Some(lazy_fields) => lazy_fields.get(index),
+            None => self.fields.get(index),
+        }
     }
 
     /// Get a field by name.
     #[inline]
     pub fn field_by_name(&self, name: &str) -> Option<&StructField> {
-        let index = self.field_meta.get_index_of(name)?;
-        self.fields.get(index)
+        self.field_by_index(self.field_meta.get_index_of(name)?)
     }
 
     /// Get a mutable field by name.
@@ -768,6 +812,76 @@ impl Struct {
         )
     }
 
+    /// Creates the [`Struct`] for a module from its output.
+    ///
+    /// The fields are not created until they are looked up with
+    /// [`Struct::field_by_index`], as rules rarely use more than a few of the
+    /// fields in a module.
+    pub fn from_module_output(msg: Rc<dyn MessageDyn>) -> Rc<Self> {
+        let schema = ProtoStructSchema::get_or_init(&msg.descriptor_dyn());
+        let fields = schema.fields.iter().map(|_| OnceCell::new()).collect();
+        Rc::new(Self {
+            field_meta: Arc::clone(&schema.field_meta),
+            lazy_fields: Some(LazyFields { msg, fields }),
+            ..Default::default()
+        })
+    }
+
+    /// Returns the value of a field in `msg`.
+    fn field_value(
+        field_schema: &ProtoFieldSchema,
+        msg: Option<&dyn MessageDyn>,
+        generate_fields_for_enums: bool,
+        generate_compile_time_fields: bool,
+        syntax: Syntax,
+        cache: &mut ProtoBuildCache,
+    ) -> TypeValue {
+        let fd = &field_schema.descriptor;
+        let field_ty = fd.runtime_field_type();
+
+        let mut value = match field_ty {
+            RuntimeFieldType::Singular(ty) => Self::new_value(
+                &ty,
+                msg.and_then(|msg| fd.get_singular(msg)),
+                generate_fields_for_enums,
+                generate_compile_time_fields,
+                syntax,
+                cache,
+            ),
+            RuntimeFieldType::Repeated(ty) => Self::new_array(
+                &ty,
+                msg.map(|msg| fd.get_repeated(msg)),
+                generate_fields_for_enums,
+                generate_compile_time_fields,
+                cache,
+            ),
+            RuntimeFieldType::Map(key_ty, value_ty) => Self::new_map(
+                &key_ty,
+                &value_ty,
+                msg.map(|msg| fd.get_map(msg)),
+                generate_fields_for_enums,
+                generate_compile_time_fields,
+                syntax,
+                cache,
+            ),
+        };
+
+        if field_schema.lowercase {
+            if let TypeValue::String { constraints, .. } = &mut value {
+                if generate_compile_time_fields {
+                    *constraints = Some(vec![StringConstraint::Lowercase]);
+                }
+            } else {
+                panic!(
+                    "`lowercase = true` in non-string field: {}",
+                    fd.full_name()
+                )
+            }
+        }
+
+        value
+    }
+
     fn from_proto_descriptor_and_msg_with_cache(
         msg_descriptor: &MessageDescriptor,
         msg: Option<&dyn MessageDyn>,
@@ -780,50 +894,16 @@ impl Struct {
         let mut fields = Vec::with_capacity(schema.fields.len());
 
         for field_schema in &schema.fields {
-            let fd = &field_schema.descriptor;
-            let field_ty = fd.runtime_field_type();
-
-            let mut value = match field_ty {
-                RuntimeFieldType::Singular(ty) => Self::new_value(
-                    &ty,
-                    msg.and_then(|msg| fd.get_singular(msg)),
+            fields.push(StructField {
+                type_value: Self::field_value(
+                    field_schema,
+                    msg,
                     generate_fields_for_enums,
                     generate_compile_time_fields,
                     syntax,
                     cache,
                 ),
-                RuntimeFieldType::Repeated(ty) => Self::new_array(
-                    &ty,
-                    msg.map(|msg| fd.get_repeated(msg)),
-                    generate_fields_for_enums,
-                    generate_compile_time_fields,
-                    cache,
-                ),
-                RuntimeFieldType::Map(key_ty, value_ty) => Self::new_map(
-                    &key_ty,
-                    &value_ty,
-                    msg.map(|msg| fd.get_map(msg)),
-                    generate_fields_for_enums,
-                    generate_compile_time_fields,
-                    syntax,
-                    cache,
-                ),
-            };
-
-            if field_schema.lowercase {
-                if let TypeValue::String { constraints, .. } = &mut value {
-                    if generate_compile_time_fields {
-                        *constraints = Some(vec![StringConstraint::Lowercase]);
-                    }
-                } else {
-                    panic!(
-                        "`lowercase = true` in non-string field: {}",
-                        fd.full_name()
-                    )
-                }
-            }
-
-            fields.push(StructField { type_value: value });
+            });
         }
 
         let mut new_struct = Self {
@@ -836,6 +916,7 @@ impl Struct {
                 None
             },
             is_enum: false,
+            lazy_fields: None,
         };
 
         if generate_fields_for_enums && Self::is_module_root(msg_descriptor) {
@@ -1814,6 +1895,36 @@ mod tests {
             ],
             names
         );
+    }
+
+    #[test]
+    fn test_module_output_fields() {
+        use crate::modules::protos::test_proto2::TestProto2;
+        use protobuf::MessageFull;
+
+        let mut msg = TestProto2::new();
+        msg.set_int32_one(1);
+        msg.set_string_foo("foo".to_string());
+        msg.array_string = vec!["foo".into(), "bar".into()];
+        msg.map_string_int64.insert("one".to_string(), 1);
+        msg.array_struct.push(Default::default());
+
+        let all = Struct::from_proto_descriptor_and_msg(
+            &TestProto2::descriptor(),
+            Some(&msg),
+            false,
+            false,
+        );
+        let lazy = Struct::from_module_output(Rc::new(msg));
+
+        // Fields are the same, no matter the order in which they are created.
+        for index in (0..all.fields.len()).rev() {
+            assert_eq!(
+                format!("{:?}", all.field_by_index(index)),
+                format!("{:?}", lazy.field_by_index(index))
+            );
+        }
+        assert!(lazy.field_by_index(all.fields.len()).is_none());
     }
 
     #[test]

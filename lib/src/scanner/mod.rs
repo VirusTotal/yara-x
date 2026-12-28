@@ -10,6 +10,7 @@ use std::marker::PhantomData;
 use std::mem::transmute;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::slice::Iter;
 use std::sync::Once;
 use std::sync::atomic::AtomicU64;
@@ -1014,12 +1015,20 @@ impl<'r> Scanner<'r> {
                 let generate_fields_for_enums =
                     !cfg!(feature = "constant-folding");
 
-                let module_struct = Struct::from_proto_descriptor_and_msg(
-                    &module_root_descriptor,
-                    module_output.as_deref(),
-                    generate_fields_for_enums,
-                    false,
-                );
+                let module_output: Option<Rc<dyn MessageDyn>> =
+                    module_output.map(Rc::from);
+
+                let module_struct = match &module_output {
+                    Some(module_output) if !generate_fields_for_enums => {
+                        Struct::from_module_output(Rc::clone(module_output))
+                    }
+                    module_output => Struct::from_proto_descriptor_and_msg(
+                        &module_root_descriptor,
+                        module_output.as_deref(),
+                        generate_fields_for_enums,
+                        false,
+                    ),
+                };
 
                 if let Some(module_output) = module_output {
                     ctx.module_outputs
