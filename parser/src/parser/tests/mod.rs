@@ -137,6 +137,20 @@ rule test_2 { condition: true }";
 }
 
 #[test]
+fn expected_tokens_after_backtracking() {
+    let ast = AST::from("rule test { condition: 1 of ($a, $b");
+
+    assert_eq!(
+        ast.errors(),
+        &[Error::SyntaxError {
+            message: "expecting `*`, `,`, `)` or operator, found end of file"
+                .to_string(),
+            span: Span(35..35),
+        }]
+    );
+}
+
+#[test]
 fn clear_speculative_errors_after_top_level_item() {
     let rules = br#"
 rule test_1 {

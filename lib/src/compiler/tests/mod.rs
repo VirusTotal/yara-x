@@ -2016,6 +2016,20 @@ fn test_include_non_utf8_dir() {
 }
 
 #[test]
+fn test_warning_suppression() {
+    let mut compiler = Compiler::new();
+
+    compiler
+        .add_source("rule a { condition: true } // suppress: invariant_expr")
+        .unwrap();
+
+    assert!(compiler.warnings().is_empty());
+
+    compiler.add_source("rule b { condition: true }").unwrap();
+    assert_eq!(compiler.warnings().len(), 1);
+}
+
+#[test]
 fn test_switch_warnings() {
     let mut compiler = Compiler::new();
 
