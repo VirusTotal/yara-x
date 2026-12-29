@@ -173,6 +173,20 @@ macro_rules! emit_shift_op {
                 //     push 0
                 //
                 $instr.local_tee($ctx.wasm_symbols.i64_tmp_b);
+                // Shifting by a negative amount is undefined. Constants are
+                // never negative, that was checked while building the IR.
+                if !$ir.get(rhs).type_value().is_const()
+                    && !$ir.get(rhs).type_value().is_unsigned()
+                {
+                    $instr.i64_const(0);
+                    $instr.binop(BinaryOp::I64LtS);
+                    $instr.if_else(
+                        None,
+                        |then_| throw_undef($ctx, then_),
+                        |_| {},
+                    );
+                    $instr.local_get($ctx.wasm_symbols.i64_tmp_b);
+                }
                 $instr.binop(BinaryOp::$int_op);
                 $instr.i64_const(0);
                 $instr.local_get($ctx.wasm_symbols.i64_tmp_b);

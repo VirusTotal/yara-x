@@ -252,6 +252,16 @@ fn bitwise_operations() {
     condition_true!("1 << 65 == 0");
     condition_true!("1 >> 65 == 0");
     condition_true!("1 | 3 ^ 3 != (1 | 3) ^ 3");
+
+    // Shifting by a negative amount is undefined.
+    let data = [0xff, 0x01];
+    condition_false!("defined (1 << int8(0))", &data);
+    condition_false!("defined (1 >> int8(0))", &data);
+    condition_true!("1 << int8(1) == 2", &data);
+
+    // Unsigned amounts are never negative.
+    let data = [0xff; 8];
+    condition_true!("1 << uint64(0) == 0", &data);
 }
 
 #[test]
