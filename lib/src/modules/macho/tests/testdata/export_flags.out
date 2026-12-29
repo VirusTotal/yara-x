@@ -1,0 +1,18 @@
+magic: 0xcffaedfe
+cputype: 0x1000007
+cpusubtype: 0x3
+filetype: 6
+ncmds: 3
+sizeofcmds: 56
+flags: 0x0
+reserved: 0
+number_of_segments: 0
+source_version: "1400.200.100.500.1023"
+uuid: "D0341597-D79A-BCF3-8C46-ADAE2C784100"
+exports:
+  - "_baz"
+  - "_baz2"
+  - "_bar"
+  - "_bar2"
+  - "_foo"
+  - "_foo2"

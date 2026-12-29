@@ -1590,7 +1590,7 @@ classes:
           - name: "nSize"
             type: "uint"
           - name: "lpNumberOfBytesWritten"
-            type: "ref UintPtr"
+            type: "ref UIntPtr"
       - name: "CreateRemoteThread"
         visibility: "private"
         abstract: false

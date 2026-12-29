@@ -1359,7 +1359,7 @@ impl<'a> Dotnet<'a> {
             Type::String => output.push_str("string")?,
             Type::TypedRef => output.push_str("TypedReference")?,
             Type::I => output.push_str("IntPtr")?,
-            Type::U => output.push_str("UintPtr")?,
+            Type::U => output.push_str("UIntPtr")?,
             Type::Ptr => {
                 output.push_str("Ptr<")?;
                 remainder = self.parse_type_spec(

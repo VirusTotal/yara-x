@@ -62,12 +62,6 @@ const N_SECT: u8 = 0xe; /* defined in section number n_sect */
 const _N_PBUD: u8 = 0xc; /* prebound undefined (defined in a dylib) */
 const N_INDR: u8 = 0xa; /* indirect */
 
-/// Mach-O export flag constants
-const _EXPORT_SYMBOL_FLAGS_KIND_REGULAR: u64 = 0x00000000;
-const _EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION: u64 = 0x00000004;
-const EXPORT_SYMBOL_FLAGS_REEXPORT: u64 = 0x00000008;
-const EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER: u64 = 0x00000010;
-
 /// Mach-O import opcode constants
 const BIND_OPCODE_MASK: u8 = 0xF0;
 const BIND_IMMEDIATE_MASK: u8 = 0x0F;
@@ -1364,32 +1358,17 @@ impl<'a> MachOFile<'a> {
                 None => continue,
             };
 
-            let (mut remaining_data, length) = uleb128(node_data)?;
+            // The edges come after the information about the exported symbol,
+            // which is not used and depends on the flags of the symbol.
+            let (remaining_data, length) = uleb128(node_data)?;
 
-            if length != 0 {
-                let (remainder, flags) = uleb128(remaining_data)?;
-                match flags {
-                    EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER => {
-                        let (remainder, (_stub_offset, _resolver_offset)) =
-                            (uleb128, uleb128).parse(remainder)?;
-                        remaining_data = remainder;
-                    }
-                    EXPORT_SYMBOL_FLAGS_REEXPORT => {
-                        let (remainder, _ordinal) = uleb128(remainder)?;
-                        let (remainder, _label) = map(
-                            (take_till(|b| b == b'\x00'), tag("\x00")),
-                            |(s, _)| s,
-                        )
-                        .parse(remainder)?;
-
-                        remaining_data = remainder;
-                    }
-                    _ => {
-                        let (remainder, _offset) = uleb128(remainder)?;
-                        remaining_data = remainder;
-                    }
-                }
-            }
+            let remaining_data = match usize::try_from(length)
+                .ok()
+                .and_then(|length| remaining_data.get(length..))
+            {
+                Some(data) => data,
+                None => continue,
+            };
 
             let (mut edge_remainder, edges) = u8(remaining_data)?;
 
@@ -1670,7 +1649,7 @@ impl<'a> MachOFile<'a> {
         &self,
     ) -> impl Parser<&'a [u8], Output = &'a [u8], Error = NomError<'a>> + '_
     {
-        map(take(16usize), |uuid| BStr::new(uuid).trim_end_with(|c| c == '\0'))
+        take(16usize)
     }
 
     /// Parser that parses a LC_SOURCE_VERSION command.
@@ -2119,7 +2098,7 @@ fn convert_to_build_tool_version(decimal_number: u32) -> String {
 /// Convert a decimal number representation to a source version string
 /// representation.
 fn convert_to_source_version_string(decimal_number: u64) -> String {
-    let mask = 0x3f;
+    let mask = 0x3ff;
     let a = decimal_number >> 40;
     let b = (decimal_number >> 30) & mask;
     let c = (decimal_number >> 20) & mask;

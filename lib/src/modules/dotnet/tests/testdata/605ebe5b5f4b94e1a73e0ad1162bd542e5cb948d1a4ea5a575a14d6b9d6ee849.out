@@ -2574,7 +2574,7 @@ classes:
           - name: "Status"
             type: "object"
           - name: "EventNumber"
-            type: "UintPtr"
+            type: "UIntPtr"
       - name: "Invoke"
         visibility: "public"
         abstract: false
@@ -2612,7 +2612,7 @@ classes:
           - name: "EventNumber"
             type: "object"
           - name: "pData"
-            type: "UintPtr"
+            type: "UIntPtr"
       - name: "Invoke"
         visibility: "public"
         abstract: false
@@ -2654,7 +2654,7 @@ classes:
           - name: "ResultCode"
             type: "object"
           - name: "ResultCodeExtended"
-            type: "UintPtr"
+            type: "UIntPtr"
       - name: "Invoke"
         visibility: "public"
         abstract: false
@@ -2698,7 +2698,7 @@ classes:
           - name: "OutputID"
             type: "object"
           - name: "Data"
-            type: "UintPtr"
+            type: "UIntPtr"
       - name: "Invoke"
         visibility: "public"
         abstract: false
@@ -2736,7 +2736,7 @@ classes:
           - name: "Data"
             type: "object"
           - name: ""
-            type: "UintPtr"
+            type: "UIntPtr"
       - name: "Invoke"
         visibility: "public"
         abstract: false

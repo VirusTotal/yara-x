@@ -499,21 +499,21 @@ fn parse_modules<'a>(
                 }
                 0x001A => {
                     // MODULESTREAMNAME
-                    (input, (stream_name, _, _)) = (
+                    (input, (stream_name, _, stream_name_unicode)) = (
                         length_data(le_u32)
                             .map(|bytes| Some(decode_string(bytes, codepage))),
                         verify(le_u16, |&val| val == 0x0032),
-                        length_data(le_u32),
+                        length_data(le_u32)
+                            .map(|name| decode_utf16(name).ok()),
                     )
                         .parse(input)?;
                 }
                 0x001C => {
                     // MODULEDOCSTRING
-                    (input, (_, _, stream_name_unicode)) = (
+                    (input, _) = (
                         length_data(le_u32),
                         verify(le_u16, |&val| val == 0x0048),
-                        length_data(le_u32)
-                            .map(|name| decode_utf16(name).ok()),
+                        length_data(le_u32),
                     )
                         .parse(input)?;
                 }
@@ -569,21 +569,19 @@ fn parse_modules<'a>(
         // Retrieve module code
         let mut code = None;
 
-        let stream_name =
-            stream_name_unicode.as_deref().or(stream_name.as_deref());
-
         let module_name =
             module_name_unicode.as_deref().unwrap_or(&module_name);
 
-        let mut module_data = None;
-
-        if let Some(name) = stream_name {
-            module_data = module_streams.get(&normalize_name(name));
-        }
-
-        if module_data.is_none() {
-            module_data = module_streams.get(&normalize_name(module_name));
-        }
+        // The Unicode name goes first because decoding the other one depends
+        // on the project's codepage, which may be wrong.
+        let module_data = [
+            stream_name_unicode.as_deref(),
+            stream_name.as_deref(),
+            Some(module_name),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|name| module_streams.get(&normalize_name(name)));
 
         if let Some(module_data) = module_data {
             let code_data = if (module_offset as usize) < module_data.len() {

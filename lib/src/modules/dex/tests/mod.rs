@@ -231,3 +231,26 @@ fn classes() {
         b"not a dex"
     );
 }
+
+#[test]
+fn strings_order() {
+    // This file contains only two strings, U+1F600 and U+E000, in that order.
+    // Strings are sorted as UTF-16, where U+1F600 is `D83D DE00`. In UTF-8 the
+    // order would be the opposite.
+    let dex = create_binary_from_zipped_ihex(
+        "src/modules/dex/tests/testdata/dex_strings_order.in.zip",
+    );
+
+    rule_true!(
+        r#"
+        import "dex"
+        rule test {
+            condition:
+                dex.has_string("\xf0\x9f\x98\x80") and
+                dex.has_string("\xee\x80\x80") and
+                not dex.has_string("\xee\x80\x81")
+        }
+        "#,
+        &dex
+    );
+}
