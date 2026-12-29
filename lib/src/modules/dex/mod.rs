@@ -107,8 +107,13 @@ fn has_string(ctx: &ScanContext, value: RuntimeString) -> Option<bool> {
 
     let str = value.to_str(ctx).ok()?;
 
-    // string items sorted by dex format
-    Some(dex.strings.binary_search_by_key(&str, String::as_str).is_ok())
+    // Strings in a DEX file are sorted by their UTF-16 code units, which is not
+    // the same order that results from comparing them as UTF-8.
+    Some(
+        dex.strings
+            .binary_search_by(|s| s.encode_utf16().cmp(str.encode_utf16()))
+            .is_ok(),
+    )
 }
 
 /// Returns true if the DEX file contains a method whose name equals
