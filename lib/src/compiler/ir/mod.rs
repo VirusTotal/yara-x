@@ -2483,7 +2483,7 @@ impl IR {
         let expr_id = ExprId::from(self.nodes.len());
         match &anchor {
             MatchAnchor::None => {}
-            MatchAnchor::At(expr) => {
+            MatchAnchor::At(expr) | MatchAnchor::Within(expr) => {
                 self.parents[expr.0 as usize] = expr_id;
             }
             MatchAnchor::In(range) => {
@@ -2506,7 +2506,7 @@ impl IR {
         let expr_id = ExprId::from(self.nodes.len());
         match &anchor {
             MatchAnchor::None => {}
-            MatchAnchor::At(expr) => {
+            MatchAnchor::At(expr) | MatchAnchor::Within(expr) => {
                 self.parents[expr.0 as usize] = expr_id;
             }
             MatchAnchor::In(range) => {
@@ -2666,7 +2666,7 @@ impl IR {
         }
         match &anchor {
             MatchAnchor::None => {}
-            MatchAnchor::At(expr) => {
+            MatchAnchor::At(expr) | MatchAnchor::Within(expr) => {
                 self.parents[expr.0 as usize] = expr_id;
             }
             MatchAnchor::In(range) => {
@@ -2702,8 +2702,8 @@ impl IR {
         }
         match &anchor {
             OfAnchor::None => {}
-            OfAnchor::At { offset, .. } => {
-                self.parents[offset.0 as usize] = expr_id;
+            OfAnchor::At { offset: expr, .. } | OfAnchor::Within(expr) => {
+                self.parents[expr.0 as usize] = expr_id;
             }
             OfAnchor::In { range, .. } => {
                 self.parents[range.lower_bound.0 as usize] = expr_id;
@@ -2994,6 +2994,7 @@ impl Debug for IR {
             MatchAnchor::None => "",
             MatchAnchor::At(_) => " AT",
             MatchAnchor::In(_) => " IN",
+            MatchAnchor::Within(_) => " WITHIN",
         };
 
         let range_str = |range: &Option<_>| {
@@ -3461,12 +3462,16 @@ pub(crate) enum OfAnchor {
         /// Pre-evaluated upper bound when it is not a constant.
         upper_bound_var: Option<Var>,
     },
+    /// Maximum distance between the starting offsets of the matches. It
+    /// doesn't need a variable because it's evaluated only once, there's no
+    /// loop when this anchor is used.
+    Within(ExprId),
 }
 
 impl OfAnchor {
     pub fn shift(&mut self, after: i32, amount: i32) {
         match self {
-            Self::None => {}
+            Self::None | Self::Within(_) => {}
             Self::At { var, .. } => {
                 if let Some(var) = var {
                     var.shift(after, amount);
@@ -3485,7 +3490,7 @@ impl OfAnchor {
 
     pub fn max_index(&self) -> Option<i32> {
         match self {
-            Self::None => None,
+            Self::None | Self::Within(_) => None,
             Self::At { var, .. } => var.map(|v| v.index()),
             Self::In { lower_bound_var, upper_bound_var, .. } => {
                 lower_bound_var
@@ -3569,10 +3574,15 @@ pub(crate) struct With {
 /// The anchor is the part of the expression that restricts the offset range
 /// where the match can occur.
 /// (e.g. `at <expr>`, `in <range>`).
+///
+/// `Within` is used only in `of` expressions over pattern sets (e.g.
+/// `all of them within 4KB`), and the expression is the maximum distance
+/// between the starting offsets of the matches.
 pub(crate) enum MatchAnchor {
     None,
     At(ExprId),
     In(Range),
+    Within(ExprId),
 }
 
 /// A pair of values conforming a range (e.g. `(0..10)`).
@@ -3810,7 +3820,7 @@ impl Expr {
 
         let replace_in_anchor = |anchor: &mut MatchAnchor| match anchor {
             MatchAnchor::None => {}
-            MatchAnchor::At(expr) => {
+            MatchAnchor::At(expr) | MatchAnchor::Within(expr) => {
                 if *expr == child {
                     *expr = replacement;
                 }
@@ -3938,9 +3948,10 @@ impl Expr {
                 replace_in_quantifier(&mut of.quantifier);
                 match &mut of.anchor {
                     OfAnchor::None => {}
-                    OfAnchor::At { offset, .. } => {
-                        if *offset == child {
-                            *offset = replacement;
+                    OfAnchor::At { offset: expr, .. }
+                    | OfAnchor::Within(expr) => {
+                        if *expr == child {
+                            *expr = replacement;
                         }
                     }
                     OfAnchor::In { range, .. } => replace_in_range(range),
