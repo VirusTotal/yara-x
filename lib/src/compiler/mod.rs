@@ -926,6 +926,7 @@ impl<'a> Compiler<'a> {
 
         rules.init_regexp_caches();
         rules.build_ac_automaton();
+        rules.init_atom_checks();
         rules
     }
 
