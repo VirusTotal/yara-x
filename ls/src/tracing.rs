@@ -13,7 +13,7 @@ use tower::{Layer, Service};
 /// and parameters.
 ///
 /// Unlike the built-in `TracingLayer` from `async_lsp`, this middleware
-/// actively prints messages using `eprintln!` for immediate visibility.
+/// includes the parameters of each message.
 pub struct MessageTracing<S> {
     inner: S,
 }

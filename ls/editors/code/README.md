@@ -74,7 +74,7 @@ generated.
 ### `YARA.metadataValidation`
 
 Type: `array` of objects
-Default: `[]` (no validation)
+Default: `[{"identifier": "author", "required": false, "type": "string"}]`
 
 An array of objects, where each object defines validation rules for a specific metadata field. Each object can have
 the following properties:

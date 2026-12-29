@@ -2,7 +2,7 @@
 
 This crate implements a Python module for using YARA-X from Python. It allows
 compiling YARA rules and scanning data and files with those rules. Supports
-Python 3.8+.
+Python 3.11+.
 
 # Usage
 
@@ -454,7 +454,7 @@ enum IgnoredRuleReason {
     CompileError,
 }
 
-/// Structure that represents invalid rules by the compiler. See
+/// Represents a rule that was ignored by the compiler. See
 /// [`Compiler::ignore_invalid_rules`].
 #[pyclass]
 struct IgnoredRule {
@@ -620,7 +620,8 @@ impl Compiler {
     ///
     /// When an `include` statement is found, the compiler looks for the included
     /// file in the directories added with this function, in the order they were
-    /// added.
+    /// added. If the statement is in a file that was itself included, the directory
+    /// that contains that file goes first.
     ///
     /// If this function is not called, the compiler will only look for included
     /// files in the current directory.
@@ -646,7 +647,7 @@ impl Compiler {
     /// with some YARA rule that uses the variable. The variable will retain its
     /// initial value when the [`Rules`] are used for scanning data, however
     /// each scanner can change the variable's value by calling
-    /// [`crate::Scanner::set_global`].
+    /// [`Scanner::set_global`].
     ///
     /// The type of `value` must be: bool, str, bytes, int, float or dict. When
     /// the value is a dict, keys must be of type string and valid YARA identifiers
@@ -792,8 +793,8 @@ impl Compiler {
 
     /// Retrieves all ignored rules from the compiler.
     ///
-    /// Returns a list of tuples where the first item is the rule name and the
-    /// second item is the reason.
+    /// Returns a list of [`IgnoredRule`] objects with the name of each rule and
+    /// the reason why it was ignored.
     fn ignored_rules(&self) -> Vec<IgnoredRule> {
         self.inner
             .ignored_rules()
@@ -1088,14 +1089,14 @@ impl Scanner {
 
     /// Sets the value of a global variable.
     ///
-    /// The variable must has been previously defined by calling
+    /// The variable must have been previously defined by calling
     /// [`Compiler::define_global`], and the type it has during the definition
     /// must match the type of the new value.
     ///
     /// The variable will retain the new value in subsequent scans, unless this
     /// function is called again for setting a new value.
     ///
-    /// The type of `value` must be: `bool`, `str`, `bytes`, `int` or `float`.
+    /// The type of `value` must be: `bool`, `str`, `bytes`, `int`, `float` or `dict`.
     ///
     /// # Raises
     ///
@@ -1864,7 +1865,6 @@ fn map_scan_err(err: yrx::errors::ScanError) -> PyErr {
 /// >>> import yara_x
 /// >>> rules = yara_x.compile('rule test {strings: $a = "dummy" condition: $a}')
 /// >>> matches = rules.scan(b'some dummy data')
-/// ```
 #[pymodule]
 fn yara_x(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CompileError", m.py().get_type::<CompileError>())?;

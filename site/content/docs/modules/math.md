@@ -24,9 +24,13 @@ The `math` module lets you calculate certain values from portions of your file a
 
 ## Functions
 
+When the range specified by `offset` and `size` goes past the end of the file, the
+functions below use the bytes that are actually in the file. If `offset` itself is
+past the end of the file, the result is `undefined`.
+
 ### entropy(offset, size)
 
-Returns the entropy for `size` bytes starting at `offset`. `offset` is a file offset in bytes, or a virtual address when scanning a running process. `size` is the byte count from the start `offset`. The returned value is a float between 0.0 and 8.0.
+Returns the entropy for `size` bytes starting at `offset`, which is a file offset. The returned value is a float between 0.0 and 8.0.
 
 Examples:
 
@@ -34,15 +38,13 @@ Examples:
 
 `math.entropy(512, 256) >= 7` (checks the 256 bytes starting at offset 512, e.g. bytes 512-767)
 
-`math.entropy(0x7FFE1234A000, 4096) >= 7` (when scanning a running process, checks the 4096 bytes starting at virtual address `0x7FFE1234A000`)
-
 ### entropy(string)
 
 Returns the entropy for the given string.
 
 Examples:
 
-`math.entropy("dummy") > 7`
+`math.entropy("AABB")` &rarr; `1.0`
 
 #### Interpreting entropy
 
@@ -56,7 +58,7 @@ Malware authors frequently pack or encrypt their payloads to evade signature-bas
 
 ### monte_carlo_pi(offset, size)
 
-Returns the percentage away from Pi for the `size` bytes starting at `offset` when run through the Monte Carlo from Pi test. `offset` is a file offset in bytes, or a virtual address when scanning a running process. The returned value is a float.
+Runs the `size` bytes starting at `offset` through the Monte Carlo test for Pi, and returns how far from Pi the result is. The returned value is a float, where `0.07` means 7% away from Pi. The result is `undefined` with less than 6 bytes.
 
 Examples:
 
@@ -64,11 +66,11 @@ Examples:
 
 ### monte_carlo_pi(string)
 
-Returns the percentage away from Pi for the given string.
+Same as above, but for the given string.
 
 ### serial_correlation(offset, size)
 
-Returns the [serial correlation](https://en.wikipedia.org/wiki/Autocorrelation) for the `size` bytes starting at `offset`. `offset` is a file offset in bytes, or a virtual address when scanning a running process. The returned value is a float between 0.0 and 1.0.
+Returns the [serial correlation](https://en.wikipedia.org/wiki/Autocorrelation) for the `size` bytes starting at `offset`. The returned value is a float between -1.0 and 1.0, or -100000.0 if the correlation can't be calculated (e.g: all the bytes are equal).
 
 Examples:
 
@@ -84,7 +86,7 @@ Examples:
 
 ### mean(offset, size)
 
-Returns the mean for the `size` bytes starting at `offset`. `offset` is a file offset in bytes, or a virtual address when scanning a running process. The returned value is a float.
+Returns the mean for the `size` bytes starting at `offset`. The returned value is a float.
 
 Examples:
 
@@ -100,7 +102,7 @@ Examples:
 
 ### deviation(offset, size, mean)
 
-Returns the deviation from the mean for the `size` bytes starting at `offset`. `offset` is a file offset in bytes, or a virtual address when scanning a running process. The returned value is a float.
+Returns the mean absolute deviation from `mean` for the `size` bytes starting at `offset`. The returned value is a float.
 
 The mean of an equally distributed random sample of bytes is 127.5, which is available as the constant `math.MEAN_BYTES`.
 
@@ -110,12 +112,13 @@ Examples:
 
 ### deviation(string, mean)
 
-Returns the deviation from the mean for the given string.
+Returns the mean absolute deviation from `mean` for the given string.
 
 ### in_range(test, lower, upper)
 
 Returns true if the test value is between lower and upper values. The
-comparisons are inclusive.
+comparisons are inclusive. The three arguments must be integers, or the three of
+them must be floats.
 
 Examples:
 
@@ -123,11 +126,11 @@ Examples:
 
 ### max(int, int)
 
-Returns the maximum of two unsigned integer values.
+Returns the maximum of two signed integer values.
 
 ### min(int, int)
 
-Returns the minimum of two unsigned integer values.
+Returns the minimum of two signed integer values.
 
 ### to_number(bool)
 
@@ -149,7 +152,7 @@ Example: `math.abs(@a - @b) == 1`
 
 ### count(byte, offset, size)
 
-Returns how often a specific byte occurs, starting at `offset` and looking at the next `size` bytes. `offset` is a file offset in bytes, or a virtual address when scanning a running process. `offset` and `size` are optional; if left empty, the complete file is searched.
+Returns how often a specific byte occurs, starting at `offset` and looking at the next `size` bytes. `offset` and `size` are optional; if left empty, the complete file is searched.
 
 Examples:
 
@@ -159,17 +162,17 @@ Examples:
 
 ### percentage(byte, offset, size)
 
-Returns the occurrence rate of a specific byte, starting at `offset` and looking at the next `size` bytes. `offset` is a file offset in bytes, or a virtual address when scanning a running process. The returned value is a float between 0 and 1. `offset` and `size` are optional; if left empty, the complete file is searched.
+Returns the occurrence rate of a specific byte, starting at `offset` and looking at the next `size` bytes. The returned value is a float between 0 and 1. `offset` and `size` are optional; if left empty, the complete file is searched.
 
 Examples:
 
-`math.percentage(0xFF, filesize-1024, filesize) >= 0.9`
+`math.percentage(0xFF, filesize-1024, 1024) >= 0.9`
 
 `math.percentage(0x4A) >= 0.4`
 
 ### mode(offset, size)
 
-Returns the most common byte, starting at `offset` and looking at the next `size` bytes. `offset` is a file offset in bytes, or a virtual address when scanning a running process. The returned value is a float. `offset` and `size` are optional; if left empty, the complete file is searched.
+Returns the most common byte, starting at `offset` and looking at the next `size` bytes. The returned value is an integer. `offset` and `size` are optional; if left empty, the complete file is searched.
 
 Examples:
 
@@ -179,7 +182,7 @@ Examples:
 
 ### to_string(int)
 
-Converts the given integer to a string. Note: integers in YARA are signed.
+Converts the given integer to a string. Note: the integer is interpreted as signed.
 
 Examples:
 
@@ -189,7 +192,7 @@ Examples:
 
 ### to_string(int, base)
 
-Converts the given integer to a string in the given base. Supported bases are 10, 8, and 16. Note: integers in YARA are signed.
+Converts the given integer to a string in the given base. Supported bases are 10, 8, and 16. Note: negative integers have a minus sign only in base 10, in the other bases the result is their 64-bit two's complement.
 
 Examples:
 

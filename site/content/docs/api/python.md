@@ -59,9 +59,9 @@ YARA-X from your Python programs.
 
 ### Building with support for the `magic` module
 
-The pre-built `yara-x` packages distributed on PyPI include all default YARA-X
-modules, except the `magic` module, which is disabled by default because it
-depends on the external C library `libmagic`.
+The pre-built `yara-x` packages distributed on PyPI include all the YARA-X
+modules that are enabled by default. The `magic` module is not one of them,
+because it depends on the external C library `libmagic`.
 
 To build the Python library with the `magic` module enabled, you need a recent
 [Rust toolchain](https://www.rust-lang.org/tools/install) and `libmagic`
@@ -109,8 +109,8 @@ for simpler scenarios. For more complex use-cases involving the use of
 namespaces and multiple rule sets, the latter method is necessary.
 
 Once you have a [Rules](#rules) object, you can proceed in two ways: either use
-the [Rules.scan(...)](#scanbytes) method, or create a [Scanner](#scanner).
-Again, the former is the easiest way, but the later gives you more control over
+the [Rules.scan(...)](#scandata) method, or create a [Scanner](#scanner).
+Again, the former is the easiest way, but the latter gives you more control over
 the scanning process.
 
 #### Examples
@@ -178,7 +178,7 @@ Returns: `tuple` of `str`
 ### Compiler
 
 Type that represents a YARA-X compiler. It takes one or more sets of YARA
-rules in text form and compile them into a [Rules](#rules) object.
+rules in text form and compiles them into a [Rules](#rules) object.
 
 #### .\_\_init\_\_(relaxed_re_syntax=False, error_on_slow_pattern=False, includes_enabled=True, ignore_invalid_rules=False)
 
@@ -198,19 +198,19 @@ as errors instead of warnings.
 
 The `includes_enabled` argument controls whether `include` statements are
 honoured, and is equivalent to calling
-[.enable_includes(bool)](#enable_includesbool).
+[.enable_includes(bool)](#enable_includesyes).
 
 The `ignore_invalid_rules` argument is equivalent to calling
-[.ignore_invalid_rules(bool)](#ignore_invalid_rulesbool).
+[.ignore_invalid_rules(yes)](#ignore_invalid_rulesyes).
 
 ##### Example
 
 ```python
 compiler = yara_x.Compiler(relaxed_re_syntax=True)
-compiler.add_source("rule test { $a = /\Release/ condition: $a }")
+compiler.add_source(r"rule test { strings: $a = /\Release/ condition: $a }")
 ```
 
-#### .add_source(string, origin=None)
+#### .add_source(src, origin=None)
 
 Adds some YARA source code to be compiled. Raises an exception if the source
 code is not valid.
@@ -231,7 +231,7 @@ compiler.add_source("rule test_2 { condition: false }", origin="test.yar")
 rules = compiler.build()
 ```
 
-#### .add_include_dir(path)
+#### .add_include_dir(dir)
 
 Adds a directory to the list of directories where the compiler should look for
 included files. When an `include` statement is found, the compiler looks for the 
@@ -239,7 +239,8 @@ included file in the directories added with this function, in the order they wer
 added.
 
 If this function is not called, the compiler will only look for included files in 
-the current directory. Use [Compiler.enable_includes(...)](#enable_includesbool) for 
+the current directory. See [Including files]({{< ref "includes.md" >}}) for more
+details. Use [Compiler.enable_includes(...)](#enable_includesyes) for 
 controlling whether include statements are allowed or not.
 
 ##### Example
@@ -251,22 +252,22 @@ compiler.add_include_dir("my_rules")
 compiler.add_source('include "included.yar" rule test_2 { condition: false }')
 ```
 
-#### .define_global(identifier, value)
+#### .define_global(ident, value)
 
 Defines a global variable and sets its initial value.
 
 Global variables must be defined before
-calling [Compiler.add_source(...)](#add_sourcestring-originnone) with some YARA
+calling [Compiler.add_source(...)](#add_sourcesrc-originnone) with some YARA
 rule that uses the variable. The variable will retain its initial value when
 the [Rules](#rules) are used for scanning data, however each scanner can change
 the variable's value by
-calling [Scanner.set_global(...)](#set_globalidentifier-value).
+calling [Scanner.set_global(...)](#set_globalident-value).
 
 The type of `value` must be: `bool`, `str`, `bytes`, `int`, `float`, or `dict`.
 
 When `value` is a `dict`, keys must be strings and valid YARA identifiers.
-Values can be any supported type, including nested dicts and lists (for arrays).
-Arrays must be homogeneous (all elements the same type). See
+Values can be `bool`, `str`, `int`, `float`, nested dicts and lists (for arrays).
+Arrays can't be empty, and must be homogeneous (all elements the same type). See
 [External global variables]({{< ref "external_variables.md" >}}) for details on
 using structs and arrays in rule conditions.
 
@@ -314,7 +315,7 @@ compiler = yara_x.Compiler()
 compiler.max_warnings(1)
 ```
 
-#### .enable_includes(bool)
+#### .enable_includes(yes)
 
 Enables or disables the inclusion of files with the `include` directive. When includes
 are disabled, any `include` directive encountered in the source code will be treated as
@@ -329,7 +330,7 @@ compiler = yara_x.Compiler()
 compiler.enable_includes(False)  # Disable includes
 ```
 
-#### .ignore_module(string)
+#### .ignore_module(module)
 
 Tells the compiler that a YARA module should be ignored.
 
@@ -345,11 +346,11 @@ compiler = yara_x.Compiler()
 compiler.ignore_module("cuckoo")
 ```
 
-#### .ignore_invalid_rules(bool)
+#### .ignore_invalid_rules(yes)
 
 Enables or disables ignoring the rules that fail to compile.
 
-While this is enabled, [.add_source(string, origin=None)](#add_sourcestring-originnone)
+While this is enabled, [.add_source(src, origin=None)](#add_sourcesrc-originnone)
 does not raise [CompileError](#compileerror) when the source code fails to
 compile. The rules that could not be compiled are left out of the resulting
 [Rules](#rules) object, and the list of rules that were ignored, with the
@@ -363,10 +364,10 @@ compiler = yara_x.Compiler()
 compiler.ignore_invalid_rules(True)
 ```
 
-#### .new_namespace(string)
+#### .new_namespace(namespace)
 
 Creates a new namespace. Any further call
-to [Compiler.add_source(...)](#add_sourcestring-originnone) will put the new
+to [Compiler.add_source(...)](#add_sourcesrc-originnone) will put the new
 rules under the new namespace, isolating them from previously added rules.
 
 ##### Example
@@ -462,34 +463,38 @@ attributes:
   - `IgnoredRuleReason.CompileError`
 
 A rule is ignored when it uses a module passed to
-[.ignore_module(string)](#ignore_modulestring), when it depends on another
-rule that was ignored, or when it fails to compile while
-[.ignore_invalid_rules(bool)](#ignore_invalid_rulesbool) is enabled.
+[.ignore_module(module)](#ignore_modulemodule), when it depends on another
+rule that was ignored, or when it fails to compile.
 
 #### .errors()
 
 Returns the errors found during the compilation, across all calls to
-[Compiler.add_source(...)](#add_sourcestring-originnone). The result is an
-array of dictionaries, where each dictionary represents an error. This
+[Compiler.add_source(...)](#add_sourcesrc-originnone). The result is a
+list of dictionaries, where each dictionary represents an error. This
 is an example:
 
 ```json
- [
+[
   {
     "type": "UnknownIdentifier",
     "code": "E009",
     "title": "unknown identifier `foo`",
+    "line": 1,
+    "column": 24,
     "labels": [
       {
         "level": "error",
         "code_origin": null,
+        "line": 1,
+        "column": 24,
         "span": {
-          "start": 25,
-          "end": 28
+          "start": 23,
+          "end": 26
         },
         "text": "this identifier has not been declared"
       }
     ],
+    "footers": [],
     "text": "... <full report here> ..."
   }
 ]
@@ -498,8 +503,8 @@ is an example:
 #### .warnings()
 
 Returns the warnings found during the compilation, across all calls to
-[Compiler.add_source(...)](#add_sourcestring-originnone). The result is an
-array of dictionaries, where each dictionary represents a warning. This is
+[Compiler.add_source(...)](#add_sourcesrc-originnone). The result is a
+list of dictionaries, where each dictionary represents a warning. This is
 an example:
 
 ```json
@@ -508,17 +513,22 @@ an example:
     "type": "SlowPattern",
     "code": "slow_pattern",
     "title": "slow pattern",
+    "line": 1,
+    "column": 27,
     "labels": [
       {
         "level": "warning",
         "code_origin": null,
+        "line": 1,
+        "column": 27,
         "span": {
-          "start": 25,
-          "end": 28
+          "start": 26,
+          "end": 42
         },
         "text": "this pattern may slow down the scan"
       }
     ],
+    "footers": [],
     "text": "... <full report here> ..."
   }
 ]
@@ -528,42 +538,43 @@ an example:
 
 Produces a compiled [Rules](#rules) object that contains all the rules
 previously added to the compiler
-with [Compiler.add_source(...)](#add_sourcestring-originnone). Once this method
+with [Compiler.add_source(...)](#add_sourcesrc-originnone). Once this method
 is called the Compiler is reset to its original state, as if it was a newly
 created compiler.
 
 ### Rules
 
 Type that represents a set of compiled rules. The compiled rules can be used for
-scanning data by calling the [Rules.scan(...)](#scanbytes) method or passing
+scanning data by calling the [Rules.scan(...)](#scandata) method or passing
 the [`Rules`](#rules) object to a [Scanner](#scanner).
 
-#### .scan(bytes)
+#### .scan(data)
 
 Scans data with the compiled rules. This is the simplest way of using the
 compiled rules for scanning data. For more advanced use-cases you can use
 a [Scanner](#scanner).
 
 The data can be `bytes` or any other object that implements the buffer
-protocol, like `bytearray`, `memoryview` or `mmap`. Read-only buffers are
+protocol, like `bytearray`, `memoryview` or `mmap`, as long as it is a C-contiguous
+buffer of unsigned bytes. Read-only buffers are
 scanned without copying them, so they must not be modified while the scan
 is in progress.
 
 Returns: [yara_x.ScanResults](#scanresults)
 
-Raises: [yara_x.ScanError](#scanerror), [yara_x.TimeoutError](#timeouterror)
+Raises: [yara_x.ScanError](#scanerror)
 
-#### .scan_with_options(bytes, options)
+#### .scan_with_options(data, options)
 
-Like [Rules.scan(...)](#scanbytes), but allows to specify additional scan options.
+Like [Rules.scan(...)](#scandata), but allows you to specify additional scan options.
 
 Returns: [yara_x.ScanResults](#scanresults)
 
-Raises: [yara_x.ScanError](#scanerror), [yara_x.TimeoutError](#timeouterror)
+Raises: [yara_x.ScanError](#scanerror)
 
 #### .imports()
 
-An array with the names of the modules imported by the rules.
+Returns a list with the names of the modules imported by the rules.
 
 #### .serialize_into(file)
 
@@ -572,6 +583,9 @@ Serializes the rules into a file-like object.
 ##### Example
 
 ```python
+import io
+import yara_x
+
 rules = yara_x.compile("rule test { condition: true }")
 f = io.BytesIO()
 rules.serialize_into(f)
@@ -583,9 +597,17 @@ rules = yara_x.Rules.deserialize_from(f)
 
 Deserializes rules from a file-like object.
 
+As long as the bytes were produced by [.serialize_into(file)](#serialize_intofile)
+you are safe. But you should never attempt to deserialize bytes that were
+produced or could have been manipulated by a third party. This implies a
+security risk and your program may panic during scanning.
+
 ##### Example
 
 ```python
+import io
+import yara_x
+
 rules = yara_x.compile("rule test { condition: true }")
 f = io.BytesIO()
 rules.serialize_into(f)
@@ -599,8 +621,8 @@ rules = yara_x.Rules.deserialize_from(f)
 
 Type that represents a YARA-X scanner. When creating the Scanner you must
 provide a [Rules](#rules) object containing the rules that will be used
-during the scan operation. The same [Rules](#rules)  can be used by multiple
-scanner simultaneously.
+during the scan operation. The same [Rules](#rules) can be used by multiple
+scanners simultaneously.
 
 ##### Example
 
@@ -609,12 +631,13 @@ rules = yara_x.compile("rule test { condition: true }")
 scanner = yara_x.Scanner(rules)
 ```
 
-#### .scan(bytes)
+#### .scan(data)
 
 Scans in-memory data.
 
 The data can be `bytes` or any other object that implements the buffer
-protocol, like `bytearray`, `memoryview` or `mmap`. Read-only buffers are
+protocol, like `bytearray`, `memoryview` or `mmap`, as long as it is a C-contiguous
+buffer of unsigned bytes. Read-only buffers are
 scanned without copying them, so they must not be modified while the scan
 is in progress.
 
@@ -630,9 +653,9 @@ scanner = yara_x.Scanner(rules)
 scanner.scan(b"foobar")
 ```
 
-#### .scan_with_options(bytes, options)
+#### .scan_with_options(data, options)
 
-Like [Scanner.scan(...)](#scanbytes-1), but allows to specify additional scan options.
+Like [Scanner.scan(...)](#scandata-1), but allows you to specify additional scan options.
 
 Returns: [yara_x.ScanResults](#scanresults)
 
@@ -666,7 +689,7 @@ scanner.scan_file("foo.bin")
 
 #### .scan_file_with_options(path, options)
 
-Like [Scanner.scan_file(...)](#scan_filepath), but allows to specify additional scan options.
+Like [Scanner.scan_file(...)](#scan_filepath), but allows you to specify additional scan options.
 
 Returns: [yara_x.ScanResults](#scanresults)
 
@@ -704,7 +727,7 @@ Case 1 applies to certain modules lacking a main function, thus incapable
 of producing any output on their own. For such modules, you must set the
 output before scanning the associated data. Since the module's output
 typically varies with each scanned file, you need to call this function
-prior to each invocation of [Scanner.scan(...)](#scanbytes-1). Once the
+prior to each invocation of [Scanner.scan(...)](#scandata-1). Once the
 scan is executed, the module's output is consumed and will be empty
 unless set again before the subsequent call.
 
@@ -730,12 +753,11 @@ scanner.set_module_output("pe", pe_data)
 scanner.scan(b"")
 ```
 
-#### .set_global(identifier, value)
+#### .set_global(ident, value)
 
-Sets the value of a global variable. The variable must has been previously
+Sets the value of a global variable. The variable must have been previously
 defined during the compilation, for example by calling
-[Compiler.define_global(...)](#define_globalidentifier-value), and the type it
-has
+[Compiler.define_global(...)](#define_globalident-value), and the type it had
 during the definition must match the type of the new value. The variable will
 retain the new value in subsequent scans, unless this function is called again
 for setting a new value.
@@ -747,7 +769,7 @@ if the type of `value` is not one of the supported ones.
 
 Sets a timeout for each scan. Scans will abort after the specified `seconds`.
 
-#### .fast_scan(bool)
+#### .fast_scan(yes)
 
 Enables or disables fast scan mode.
 
@@ -759,9 +781,9 @@ Note that using fast scan mode implies that not all matches will be reported.
 For instance, when iterating matches, you won't get all occurrences of the 
 pattern in the file, only the first one.
 
-#### .max_matches_per_pattern(n)
+#### .max_matches_per_pattern(matches)
 
-Sets the maximum number of matches per pattern. Once some pattern reaches `n`
+Sets the maximum number of matches per pattern. Once some pattern reaches `matches`
 matches it won't produce more matches.
 
 #### .console_log(callback)
@@ -827,13 +849,15 @@ Type that represents the results of a scan operation.
 
 #### .matching_rules
 
-Array of [Rule](#rule) objects with every rule that matched during the scan.
+A tuple of [Rule](#rule) objects with every rule that matched during the scan,
+except private rules.
 
 #### .module_outputs
 
-A dictionary containing the information extracted by all YARA-X modules from
-the file. Keys in the dictionary are module names (i.e: "pe", "elf", "dotnet",
-etc), and values are dictionaries with the information produced by each module.
+A dictionary containing the information extracted from the file by the modules
+that the rules import, or passed to the scanner with `set_module_output`. Keys in
+the dictionary are module names (i.e: "pe", "elf", "dotnet", etc), and values are
+dictionaries with the information produced by each module.
 
 ---------
 
@@ -856,7 +880,7 @@ A tuple of `str` with the rule's tags.
 #### .patterns
 
 A tuple of [Pattern](#pattern) with every pattern defined by the rule, matching
-or not. Each pattern contains information about the matches that were found
+or not, except private patterns. Each pattern contains information about the matches that were found
 during the scan, if any.
 
 #### .metadata
@@ -914,7 +938,7 @@ pe_info = yara_x.Module('pe').invoke(data)
 In the example above, the `invoke` function is called with some binary data read from a PE file. The YARA `pe` module
 parses the data and returns a dictionary with all the metadata extracted from the PE file.
 
-#### .invoke()
+#### .invoke(data)
 
 Invokes the functionality of the module.
 

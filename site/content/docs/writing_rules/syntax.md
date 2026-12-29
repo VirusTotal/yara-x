@@ -56,8 +56,7 @@ previously defined patterns by using their identifiers. In this context the
 pattern identifier acts as a boolean variable that will be true if the pattern
 is found in the scanned data.
 
-You will learn more about how to write rule conditions in the [Conditions]({{<
-ref "conditions.md" >}}) section.
+You will learn more about how to write rule conditions in the [Conditions]({{< ref "conditions.md" >}}) section.
 
 ## Metadata
 
@@ -86,7 +85,7 @@ rule MetadataExample {
 ```
 
 As shown in the example, metadata identifiers are followed by an equal sign and
-the value assigned to them. Values can be strings (valid UTF-8 only), integers,
+the value assigned to them. Values can be strings, integers, floats,
 or one of the boolean values `true` or `false`.
 
 Note that identifier/value pairs defined in the metadata section cannot be used
@@ -121,8 +120,8 @@ Tags must follow the same lexical convention of rule identifiers, therefore only
 alphanumeric characters and underscores are allowed, and the tag cannot start
 with a digit. They are also case-sensitive.
 
-When using YARA you can output only those rules which are tagged with the tag or
-tags that you provide.
+When using the [`yr scan`]({{< ref "commands.md" >}}#scan) command you can use the
+`--tag` option for showing only the rules that have a given tag.
 
 ## Comments
 

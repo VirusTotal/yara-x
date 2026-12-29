@@ -45,7 +45,7 @@ rule dylib_hash {
 
 ### file_index_for_arch(type_arg)
 
-Returns the the index of a Mach-O file within a fat binary based on CPU type.
+Returns the index of a Mach-O file within a fat binary based on CPU type.
 
 #### Example
 
@@ -88,7 +88,7 @@ rule entrypoint_example {
 }
 ```
 
-### entry_point_for_arch(type_arg, subtype_arg))
+### entry_point_for_arch(type_arg, subtype_arg)
 
 Returns the real entry point offset for a specific CPU type and subtype within a fat Mach-O binary.
 
@@ -292,7 +292,7 @@ rule symhash_example {
 
 ------
 
-### Module structure
+## Module structure
 
 | Field               | Type                              |
 | ------------------- | --------------------------------- |
@@ -328,6 +328,8 @@ rule symhash_example {
 | nfat_arch           | integer                           |
 | fat_arch            | [FatArch](#fatarch) array         |
 | file                | [File](#file) array               |
+
+The `number_of_segments` field is deprecated. Use `macho.segments.len()` instead.
 
 ### BuildTool
 
@@ -494,6 +496,9 @@ rule symhash_example {
 | flags    | integer                   |
 | sections | [Section](#section) array |
 
+Notice that `filesize` is a keyword in YARA, so the `filesize` field can't be used
+in rules. The field is included in the output of `yr dump`.
+
 ### Symtab
 
 | Field   | Type                  |
@@ -647,12 +652,12 @@ rule symhash_example {
 
 ### FAT_HEADER
 
-| Name         | Number |
-| ------------ | ------ |
-| FAT_MAGIC    | 0      |
-| FAT_CIGAM    | 1      |
-| FAT_MAGIC_64 | 2      |
-| FAT_CIGAM_64 | 3      |
+| Name         | Number     |
+| ------------ | ---------- |
+| FAT_MAGIC    | 0xcafebabe |
+| FAT_CIGAM    | 0xbebafeca |
+| FAT_MAGIC_64 | 0xcafebabf |
+| FAT_CIGAM_64 | 0xbfbafeca |
 
 ### FILE_FLAG
 
@@ -703,25 +708,25 @@ rule symhash_example {
 
 ### HEADER
 
-| Name        | Number |
-| ----------- | ------ |
-| MH_MAGIC    | 0      |
-| MH_CIGAM    | 1      |
-| MH_MAGIC_64 | 2      |
-| MH_CIGAM_64 | 3      |
+| Name        | Number     |
+| ----------- | ---------- |
+| MH_MAGIC    | 0xfeedface |
+| MH_CIGAM    | 0xcefaedfe |
+| MH_MAGIC_64 | 0xfeedfacf |
+| MH_CIGAM_64 | 0xcffaedfe |
 
 ### MASK_64BIT
 
-| Name              | Number   |
-| ----------------- | -------- |
-| CPU_ARCH_ABI64    | 16777216 |
-| CPU_SUBTYPE_LIB64 | 0        |
+| Name              | Number     |
+| ----------------- | ---------- |
+| CPU_ARCH_ABI64    | 16777216   |
+| CPU_SUBTYPE_LIB64 | 2147483648 |
 
 ### SECTION_ATTRIBUTES
 
 | Name                       | Number     |
 | -------------------------- | ---------- |
-| S_ATTR_PURE_INSTRUCTIONS   | 0          |
+| S_ATTR_PURE_INSTRUCTIONS   | 2147483648 |
 | S_ATTR_NO_TOC              | 1073741824 |
 | S_ATTR_STRIP_STATIC_SYMS   | 536870912  |
 | S_ATTR_NO_DEAD_STRIP       | 268435456  |
@@ -731,6 +736,16 @@ rule symhash_example {
 | S_ATTR_SOME_INSTRUCTIONS   | 1024       |
 | S_ATTR_EXT_RELOC           | 512        |
 | S_ATTR_LOC_RELOC           | 256        |
+
+### SECTION_FLAG_MASK
+
+Masks for extracting the type and the attributes from the `flags` field of a
+[Section](#section).
+
+| Name               | Number     |
+| ------------------ | ---------- |
+| SECTION_TYPE       | 0x000000ff |
+| SECTION_ATTRIBUTES | 0xffffff00 |
 
 ### SECTION_TYPE
 

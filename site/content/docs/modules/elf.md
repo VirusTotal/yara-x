@@ -28,10 +28,10 @@ import "elf"
 
 rule single_section {
     condition:
-        elf.number_of_sections == 1
+        elf.sections.len() == 1
 }
 
-rule elf_64 {
+rule elf_x86_64 {
     condition:
         elf.machine == elf.EM_X86_64
 }
@@ -43,11 +43,12 @@ rule elf_64 {
 
 ### import_md5()
 
-Returns the MD5 of the import table.
+Returns the MD5 of the names of the imported symbols, in lowercase, sorted and
+separated by commas. The returned string is always in lowercase.
 
 ### telfhash()
 
-Returns the TrendMicro's `telfhash` for the ELF file. This is a symbol hash for
+Returns TrendMicro's `telfhash` for the ELF file. This is a symbol hash for
 ELF files, just like `imphash` is an imports hash for PE files. With `telfhash`,
 you can cluster ELF files by similarity based on symbols.
 
@@ -56,7 +57,8 @@ visit [https://github.com/trendmicro/telfhash](https://github.com/trendmicro/tel
 or read
 TrendMicro's [whitepaper](https://documents.trendmicro.com/assets/pdf/TB_Telfhash-%20An%20Algorithm%20That%20Finds%20Similar%20Malicious%20ELF%20Files%20Used%20in%20Linux%20IoT%20Malware.pdf).
 
-NOTE: This function always returns an uppercase string.
+NOTE: The returned string is in uppercase. The result is `undefined`
+if the file doesn't have enough symbols for computing the hash.
 
 #### Example
 
@@ -93,6 +95,11 @@ rule FindByTelfhash {
 | symtab                  | [Sym](#sym) array         |
 | dynsym                  | [Sym](#sym) array         |
 | dynamic                 | [Dyn](#dyn) array         |
+
+The `entry_point` field is a file offset, not a virtual address.
+
+The `number_of_sections` and `number_of_segments` fields are deprecated. Use
+`elf.sections.len()` and `elf.segments.len()` instead.
 
 ### Dyn
 
@@ -398,7 +405,7 @@ rule ElfWithRelocations {
     condition:
         for any section in elf.sections : (
            section.type == elf.SHT_REL or
-           section.type == elf.SHT_RELA or
+           section.type == elf.SHT_RELA
         )
 }
 ```

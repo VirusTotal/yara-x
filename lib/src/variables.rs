@@ -5,7 +5,7 @@ the internal [`TypeValue`] type in the public API we expose [`Variable`]
 instead, decoupling the API from internal implementation details.
 
 API functions like [`crate::Compiler::define_global`] expect Rust types that
-implement the [`Into<Variable>`] trait. This module implements the trait for
+implement the [`TryInto<Variable>`] trait. This module implements the trait for
 multiple commonly used types like `bool`, `i64`, `&str`, etc.
  */
 use std::rc::Rc;
@@ -19,13 +19,13 @@ use crate::types::{Array, TypeValue};
 /// Represents a YARA variable.
 ///
 /// Functions like [`crate::Compiler::define_global`] expect types that
-/// implement [`Into<Variable>`].
+/// implement [`TryInto<Variable>`].
 pub struct Variable(TypeValue);
 
 /// Error returned while defining or setting variables.
 #[derive(Error, Debug, Eq, PartialEq)]
 pub enum VariableError {
-    /// The variable has not being defined. Before calling
+    /// The variable has not been defined. Before calling
     /// [`crate::Scanner::set_global`] the variable must be defined with a
     /// call to [`crate::Compiler::define_global`].
     #[error("variable `{0}` not defined")]
@@ -57,7 +57,7 @@ pub enum VariableError {
     IntegerOutOfRange,
 
     /// A variable has been previously defined with a different type. You can
-    /// not call [`crate::Scanner::set_global`] and pass a value that don't
+    /// not call [`crate::Scanner::set_global`] and pass a value that doesn't
     /// match the already defined type.
     #[error(
         "invalid type for `{variable}`, expecting `{expected_type}`, got `{actual_type}"

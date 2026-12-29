@@ -76,13 +76,13 @@ message Lnk {
   // the purpose of the link.
   optional string name = 2;
 
-  // Time when the LNK file was created.
+  // Time when the link target was created.
   optional int64 creation_time = 3;
 
-  // Time when the LNK file was last accessed.
+  // Time when the link target was last accessed.
   optional int64 access_time = 4;
 
-  // Time when the LNK files was last modified.
+  // Time when the link target was last modified.
   optional int64 write_time = 5;
 
   // Size of the target file in bytes. The target file is the file that this
@@ -105,7 +105,7 @@ message Lnk {
   // Expected window state of an application launched by this link.
   optional ShowCommand show_command = 10;
 
-  // Type of drive the link is stored on.
+  // Type of drive the link target is stored on.
   optional DriveType drive_type = 11;
 
   // Drive serial number of the volume the link target is stored on.

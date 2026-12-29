@@ -167,13 +167,15 @@ pub enum YRX_RESULT {
     YRX_NOT_SUPPORTED,
 }
 
-/// Returns the error message for the most recent function in this API
-/// invoked by the current thread.
+/// Returns the error message for the most recent error in this API for the
+/// current thread, or null if there is none.
+///
+/// Use it only after some function returned an error, as successful calls
+/// don't always clear the previous message.
 ///
 /// The returned pointer is only valid until this thread calls some other
 /// function, as it can modify the last error and render the pointer to
-/// a previous error message invalid. Also, the pointer will be null if
-/// the most recent function was successfully.
+/// a previous error message invalid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yrx_last_error() -> *const c_char {
     LAST_ERROR.with_borrow(|err| {

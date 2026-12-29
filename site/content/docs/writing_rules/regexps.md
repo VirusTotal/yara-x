@@ -32,7 +32,7 @@ rule RegExpExample1 {
 }
 ```
 
-Regular expressions can be also followed by `nocase`, `ascii`, `wide`,
+Regular expressions can also be followed by `nocase`, `ascii`, `wide`,
 and `fullword` modifiers just like text patterns. The semantics of these
 modifiers are the same in both cases.
 
@@ -64,7 +64,7 @@ YARA’s regular expressions recognise the following metacharacters:
 | `^`       | Match the beginning of the data, or negates a character class when used as the first character after the opening bracket |
 | `$`       | Match the end of the data                                                                                                |
 | `.`       | Matches any single character except a newline character                                                                  |
-| `\|`      | Alternation                                                                                                              |                                                                                                               |
+| `\|`      | Alternation                                                                                                              |
 | `()`      | Grouping                                                                                                                 |
 | `[]`      | Bracketed character class                                                                                                |
 
@@ -101,19 +101,16 @@ The following escape sequences are recognized:
 \z              matches at the end of a haystack
 \b              word boundary assertion
 \B              negated word boundary assertion
-\b{start},      start-of-word boundary assertion
-\b{end},        end-of-word boundary assertion
+\b{start}       start-of-word boundary assertion
+\b{end}         end-of-word boundary assertion
 \b{start-half}  half of a start-of-word boundary assertion
-\b{end-half}    half of a end-of-word boundary assertion
-\123            octal character code, up to three digits (when enabled)
+\b{end-half}    half of an end-of-word boundary assertion
 \x7F            hex character code (exactly two digits)
 \x{10FFFF}      any hex character code corresponding to a Unicode code point
 \u007F          hex character code (exactly four digits)
 \u{7F}          any hex character code corresponding to a Unicode code point
 \U0000007F      hex character code (exactly eight digits)
 \U{7F}          any hex character code corresponding to a Unicode code point
-\p{Letter}      Unicode character class
-\P{Letter}      negated Unicode character class
 \d              match a decimal digit
 \s              match a whitespace character
 \w              match a word character (alphanumeric or `_`)

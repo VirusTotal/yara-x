@@ -19,7 +19,7 @@ seo:
 ---
 
 The `console` module allows you to log information during condition execution.
-By default, the log messages are sent to stdout.
+The `yr` command prints the log messages to stderr.
 
 Every function in the `console` module returns `true` for the purposes of
 condition evaluation. This means you must logically `and` your statements

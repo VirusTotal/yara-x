@@ -35,6 +35,9 @@ text patterns can have modifiers that alter the way in which the pattern will
 be interpreted. Those modifiers are appended at the end of the pattern
 definition, as discussed below.
 
+Text patterns can contain the same escape sequences
+as [string literals]({{< ref "conditions.md" >}}#string-literals).
+
 ## "nocase" modifier
 
 Text patterns in YARA are case-sensitive by default, but you can turn your
@@ -148,9 +151,9 @@ rule XorExample4 {
 ```
 
 ```yara
-rule XorExample4 {
+rule XorExample5 {
     strings:
-        $xor_00 = "T\x00h\x00i\x00s\x00 \x00p\x00r\x00o\x00g\x00r\x00a\x00m\x00\x00c\x00a\x00n\x00n\x00o\x00t\x00"
+        $xor_00 = "T\x00h\x00i\x00s\x00 \x00p\x00r\x00o\x00g\x00r\x00a\x00m\x00 \x00c\x00a\x00n\x00n\x00o\x00t\x00"
         $xor_01 = "U\x01i\x01h\x01r\x01!\x01q\x01s\x01n\x01f\x01s\x01`\x01l\x01!\x01b\x01`\x01o\x01o\x01n\x01u\x01"
         $xor_02 = "V\x02j\x02k\x02q\x02\"\x02r\x02p\x02m\x02e\x02p\x02c\x02o\x02\"\x02a\x02c\x02l\x02l\x02m\x02v\x02"
         // Repeat for every single byte XOR operation.
@@ -163,7 +166,7 @@ If you want more control over the range of bytes used with the `xor` modifier
 use:
 
 ```yara
-rule XorExample5 {
+rule XorExample6 {
     strings:
         $xor = "This program cannot" xor(0x01-0xff)
     condition:
@@ -223,13 +226,14 @@ example:
 ```yara
 rule Base64Example2 {
     strings:
-        $a = "This program cannot" base64("!@#$%^&*(){}[].,|ABCDEFGHIJ\x09LMNOPQRSTUVWXYZabcdefghijklmnopqrstu")
+        $a = "This program cannot" base64("!@#$%^&*(){}[].,|ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu")
     condition:
         $a
 }
 ```
 
-The alphabet must be 64 bytes long.
+The alphabet must have 64 different printable ASCII characters, and `=` can't be
+one of them.
 
 The `base64` and `base64wide` modifiers are only supported for patterns that
 are at least 3 bytes long. Using these modifiers with a hex pattern, regular
@@ -242,7 +246,7 @@ or `base64wide` will cause a compiler error.
 In YARA 4.x the `base64` and `base64wide` modifiers can produce false positives.
 For instance, the pattern `"This program cannot" base64` can match both
 "Dhis program cannow" and "This program cannot". This issue has been solved
-in YARA-X, but the drawback is that patterns shorter than 3 characters
+in YARA-X, but the drawback is that patterns shorter than 3 bytes
 don't accept these modifiers.
 
 {{< /callout >}}

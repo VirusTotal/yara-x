@@ -171,9 +171,9 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
     ("lnk.Lnk", 1, "True if the file is a LNK file."),
     ("lnk.Lnk", 2, "A description of the shortcut that is displayed to end users to identify
  the purpose of the link."),
-    ("lnk.Lnk", 3, "Time when the LNK file was created."),
-    ("lnk.Lnk", 4, "Time when the LNK file was last accessed."),
-    ("lnk.Lnk", 5, "Time when the LNK files was last modified."),
+    ("lnk.Lnk", 3, "Time when the link target was created."),
+    ("lnk.Lnk", 4, "Time when the link target was last accessed."),
+    ("lnk.Lnk", 5, "Time when the link target was last modified."),
     ("lnk.Lnk", 6, "Size of the target file in bytes. The target file is the file that this
  link references to. If the link target file is larger than 0xFFFFFFFF,
  this value specifies the least significant 32 bits of the link target file
@@ -184,7 +184,7 @@ pub const FIELD_DOCS: &[(&str, u64, &str)] = &[
  specific icon to be used is indicated by the `icon_index` field."),
     ("lnk.Lnk", 9, "Index of the icon that is associated to the link, within an icon location."),
     ("lnk.Lnk", 10, "Expected window state of an application launched by this link."),
-    ("lnk.Lnk", 11, "Type of drive the link is stored on."),
+    ("lnk.Lnk", 11, "Type of drive the link target is stored on."),
     ("lnk.Lnk", 12, "Drive serial number of the volume the link target is stored on."),
     ("lnk.Lnk", 13, "Volume label of the drive the link target is stored on."),
     ("lnk.Lnk", 14, "String used to construct the full path to the link target by appending the

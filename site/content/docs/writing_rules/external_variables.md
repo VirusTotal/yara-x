@@ -145,5 +145,5 @@ Struct and array variables require the API.
 (Like [this one](
 https://docs.rs/yara-x/latest/yara_x/struct.Compiler.html#method.define_global)
 in Rust or
-[this one]({{< ref "python.md" >}}#define_globalidentifier-value)
+[this one]({{< ref "python.md" >}}#define_globalident-value)
 in Python.)

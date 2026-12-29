@@ -170,7 +170,8 @@ pub unsafe extern "C" fn yrx_compiler_add_source_with_origin(
 ///
 /// When an `include` statement is found, the compiler looks for the included
 /// file in the directories added with this function, in the order they were
-/// added.
+/// added. If the statement is in a file that was itself included, the directory
+/// that contains that file goes first.
 ///
 /// If this function is not called, the compiler will only look for included
 /// files in the current directory.
@@ -581,13 +582,15 @@ pub unsafe extern "C" fn yrx_compiler_define_global_json(
 /// `YRX_BUFFER*` pointer. The `YRX_BUFFER` structure represents a buffer
 /// that contains the JSON representation of the compilation errors.
 ///
-/// The JSON consists on an array of objects, each object representing a
+/// The JSON consists of an array of objects, each object representing a
 /// compilation error. The object has the following fields:
 ///
 /// * type: A string that describes the type of error.
 /// * code: Error code (e.g: "E009").
 /// * title: Error title (e.g: "unknown identifier `foo`").
+/// * line and column: The position of the error in the source code.
 /// * labels: Array of labels.
+/// * footers: Array of footers with additional notes.
 /// * text: The full text of the error report, as shown by the command-line tool.
 ///
 /// Here is an example:
@@ -598,14 +601,19 @@ pub unsafe extern "C" fn yrx_compiler_define_global_json(
 ///         "type": "UnknownIdentifier",
 ///         "code": "E009",
 ///         "title": "unknown identifier `foo`",
+///         "line": 1,
+///         "column": 26,
 ///         "labels": [
 ///             {
 ///                 "level": "error",
 ///                 "code_origin": null,
+///                 "line": 1,
+///                 "column": 26,
 ///                 "span": {"start":25,"end":28},
 ///                 "text": "this identifier has not been declared"
 ///             }
 ///         ],
+///         "footers": [],
 ///         "text": "... <full report here> ..."
 ///     }
 /// ]
@@ -655,13 +663,15 @@ pub unsafe extern "C" fn yrx_compiler_errors_json(
 /// `YRX_BUFFER*` pointer. The `YRX_BUFFER` structure represents a buffer
 /// that contains the JSON representation of the warnings.
 ///
-/// The JSON consists on an array of objects, each object representing a
+/// The JSON consists of an array of objects, each object representing a
 /// warning. The object has the following fields:
 ///
 /// * type: A string that describes the type of warning.
 /// * code: Warning code (e.g: "slow_pattern").
-/// * title: Error title (e.g: "slow pattern").
+/// * title: Warning title (e.g: "slow pattern").
+/// * line and column: The position of the warning in the source code.
 /// * labels: Array of labels.
+/// * footers: Array of footers with additional notes.
 /// * text: The full text of the warning report, as shown by the command-line tool.
 ///
 /// Here is an example:
@@ -672,14 +682,19 @@ pub unsafe extern "C" fn yrx_compiler_errors_json(
 ///         "type": "SlowPattern",
 ///         "code": "slow_pattern",
 ///         "title": "slow pattern",
+///         "line": 1,
+///         "column": 26,
 ///         "labels": [
 ///             {
 ///                 "level": "warning",
 ///                 "code_origin": null,
+///                 "line": 1,
+///                 "column": 26,
 ///                 "span": {"start":25,"end":28},
 ///                 "text": "this pattern may slow down the scan"
 ///             }
 ///         ],
+///         "footers": [],
 ///         "text": "... <full report here> ..."
 ///     }
 /// ]

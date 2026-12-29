@@ -429,7 +429,7 @@ func (m *Match) XorKey() (uint8, bool) {
 	return 0, false
 }
 
-// This is the callback called by yrx_rules_iter, when Rules.GetRules is
+// This is the callback called by yrx_rules_iter, when Rules.Slice is
 // called.
 //
 //export ruleCallback

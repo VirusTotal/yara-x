@@ -35,11 +35,11 @@ if (result.valid && result.matches.length > 0) {
 
 ### `Compiler`
 
-The `Compiler` translates YARA-X rules into a executable format.
+The `Compiler` translates YARA rules into an executable format.
 
 - `addSource(source: string)`: Compiles a rule string. Throws an error if compilation fails.
-- `build(): Rules`: Finalizes compilation and returns a `Rules` object.
-- `defineGlobal(identifier: string, value: any)`: Defines an external variable used in conditions (boolean, number, string).
+- `build(): Rules`: Finalizes compilation and returns a `Rules` object. Throws an error if some of the sources failed to compile. The compiler can't be used anymore after a successful call.
+- `defineGlobal(identifier: string, value: any)`: Defines an external variable used in conditions (boolean, number, string, object or non-empty array).
 - `newNamespace(namespace: string)`: Scopes subsequent rules to a specific namespace.
 - `errors: string[]`: Array of compilation error messages.
 - `warnings: string[]`: Array of compilation warning messages.
@@ -49,17 +49,17 @@ The `Compiler` translates YARA-X rules into a executable format.
 The `Rules` object represents the compiled set of rules ready for scanning.
 
 - `scan(payload: Uint8Array): ScanResult`: Scans the payload using the default scanner profile.
-- `scanner(): Scanner`: Spawns a dedicated `Scanner` for advanced configuration.
+- `scanner(): Scanner`: Creates a `Scanner` for advanced configuration.
 - `warnings: string[]`: Warnings inherited from the compiler.
 
 ### `Scanner`
 
-The `Scanner` provides fine-grained control over scanning operations.
+The `Scanner` provides fine-grained control over scanning operations. It can be created with `rules.scanner()` or `new Scanner(rules)`.
 
 - `scan(payload: Uint8Array): ScanResult`: Scans the payload.
 - `setGlobal(identifier: string, value: any)`: Overrides values defined by `compiler.defineGlobal()`.
-- `setMaxMatchesPerPattern(n: number)`: Limits reporting to first `n` matches per pattern.
-- `setTimeoutMs(timeout_ms: number)`: Sets a hard timeout for scanning.
+- `setMaxMatchesPerPattern(n: number)`: Sets the maximum number of matches per pattern. Once some pattern reaches `n` matches it won't produce more matches.
+- `setTimeoutMs(timeout_ms: number)`: Sets a timeout for scanning. It has no effect at the moment, as timeouts are not supported in WebAssembly.
 
 ---
 
@@ -70,6 +70,7 @@ The `.scan(...)` methods return an object detailing matches and diagnostics:
 ```json
 {
   "valid": true,
+  "errors": [],
   "matches": [
     {
       "identifier": "rule_name",
@@ -95,6 +96,9 @@ The `.scan(...)` methods return an object detailing matches and diagnostics:
   "warnings": []
 }
 ```
+
+If the scan fails `valid` is `false`, and `errors` contains the error messages.
+When the pattern has the `xor` modifier each match also has an `xorKey` field.
 
 ---
 

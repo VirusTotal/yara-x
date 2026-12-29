@@ -6,12 +6,12 @@ Parses Windows Shortcut (LNK) files and exposes target paths, attributes, and sh
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `access_time` | `integer` | Time when the LNK file was last accessed. |
+| `access_time` | `integer` | Time when the link target was last accessed. |
 | `cmd_line_args` | `string` | Command-line arguments that are specified when activating the link target. |
 | `common_path_suffix` | `string` | String used to construct the full path to the link target by being appended to the local_base_path field. |
-| `creation_time` | `integer` | Time when the LNK file was created. |
+| `creation_time` | `integer` | Time when the link target was created. |
 | `drive_serial_number` | `integer` | Drive serial number of the volume the link target is stored on. |
-| `drive_type` | [`DriveType`](#drivetype) | Type of drive the link is stored on. |
+| `drive_type` | [`DriveType`](#drivetype) | Type of drive the link target is stored on. |
 | `file_attributes` | `integer` (flags: [`FileAttributes`](#fileattributes)) | Attributes of the link target file. |
 | `file_size` | `integer` | Size of the target file in bytes. The target file is the file that this link references to. If the link target file is larger than 0xFFFFFFFF, this value specifies the least significant 32 bits of the link target file size. |
 | `icon_index` | `integer` | Index of the icon that is associated to the link, within an icon location. |
@@ -27,7 +27,7 @@ Parses Windows Shortcut (LNK) files and exposes target paths, attributes, and sh
 | `tracker_data` | [`TrackerData`](#trackerdata) | Distributed link tracker information. |
 | `volume_label` | `string` | Volume label of the drive the link target is stored on. |
 | `working_dir` | `string` | Path of the working directory to be used when activating the link target. |
-| `write_time` | `integer` | Time when the LNK files was last modified. |
+| `write_time` | `integer` | Time when the link target was last modified. |
 
 ## Types
 

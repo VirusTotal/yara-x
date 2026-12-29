@@ -264,13 +264,15 @@ typedef void (*YRX_SLOWEST_RULES_CALLBACK)(const char *namespace_,
                                            double condition_exec_time,
                                            void *user_data);
 
-// Returns the error message for the most recent function in this API
-// invoked by the current thread.
+// Returns the error message for the most recent error in this API for the
+// current thread, or null if there is none.
+//
+// Use it only after some function returned an error, as successful calls
+// don't always clear the previous message.
 //
 // The returned pointer is only valid until this thread calls some other
 // function, as it can modify the last error and render the pointer to
-// a previous error message invalid. Also, the pointer will be null if
-// the most recent function was successfully.
+// a previous error message invalid.
 const char *yrx_last_error(void);
 
 // Destroys a [`YRX_BUFFER`] object.
@@ -341,7 +343,8 @@ enum YRX_RESULT yrx_compiler_add_source_with_origin(struct YRX_COMPILER *compile
 //
 // When an `include` statement is found, the compiler looks for the included
 // file in the directories added with this function, in the order they were
-// added.
+// added. If the statement is in a file that was itself included, the directory
+// that contains that file goes first.
 //
 // If this function is not called, the compiler will only look for included
 // files in the current directory.
@@ -474,13 +477,15 @@ enum YRX_RESULT yrx_compiler_define_global_json(struct YRX_COMPILER *compiler,
 // `YRX_BUFFER*` pointer. The `YRX_BUFFER` structure represents a buffer
 // that contains the JSON representation of the compilation errors.
 //
-// The JSON consists on an array of objects, each object representing a
+// The JSON consists of an array of objects, each object representing a
 // compilation error. The object has the following fields:
 //
 // * type: A string that describes the type of error.
 // * code: Error code (e.g: "E009").
 // * title: Error title (e.g: "unknown identifier `foo`").
+// * line and column: The position of the error in the source code.
 // * labels: Array of labels.
+// * footers: Array of footers with additional notes.
 // * text: The full text of the error report, as shown by the command-line tool.
 //
 // Here is an example:
@@ -491,14 +496,19 @@ enum YRX_RESULT yrx_compiler_define_global_json(struct YRX_COMPILER *compiler,
 //         "type": "UnknownIdentifier",
 //         "code": "E009",
 //         "title": "unknown identifier `foo`",
+//         "line": 1,
+//         "column": 26,
 //         "labels": [
 //             {
 //                 "level": "error",
 //                 "code_origin": null,
+//                 "line": 1,
+//                 "column": 26,
 //                 "span": {"start":25,"end":28},
 //                 "text": "this identifier has not been declared"
 //             }
 //         ],
+//         "footers": [],
 //         "text": "... <full report here> ..."
 //     }
 // ]
@@ -514,13 +524,15 @@ enum YRX_RESULT yrx_compiler_errors_json(struct YRX_COMPILER *compiler,
 // `YRX_BUFFER*` pointer. The `YRX_BUFFER` structure represents a buffer
 // that contains the JSON representation of the warnings.
 //
-// The JSON consists on an array of objects, each object representing a
+// The JSON consists of an array of objects, each object representing a
 // warning. The object has the following fields:
 //
 // * type: A string that describes the type of warning.
 // * code: Warning code (e.g: "slow_pattern").
-// * title: Error title (e.g: "slow pattern").
+// * title: Warning title (e.g: "slow pattern").
+// * line and column: The position of the warning in the source code.
 // * labels: Array of labels.
+// * footers: Array of footers with additional notes.
 // * text: The full text of the warning report, as shown by the command-line tool.
 //
 // Here is an example:
@@ -531,14 +543,19 @@ enum YRX_RESULT yrx_compiler_errors_json(struct YRX_COMPILER *compiler,
 //         "type": "SlowPattern",
 //         "code": "slow_pattern",
 //         "title": "slow pattern",
+//         "line": 1,
+//         "column": 26,
 //         "labels": [
 //             {
 //                 "level": "warning",
 //                 "code_origin": null,
+//                 "line": 1,
+//                 "column": 26,
 //                 "span": {"start":25,"end":28},
 //                 "text": "this pattern may slow down the scan"
 //             }
 //         ],
+//         "footers": [],
 //         "text": "... <full report here> ..."
 //     }
 // ]
@@ -614,7 +631,7 @@ enum YRX_RESULT yrx_rule_iter_metadata(const struct YRX_RULE *rule,
                                        void *user_data);
 
 // Iterates over the patterns in a rule, calling the callback with a pointer
-// to a [`YRX_PATTERN`] structure for each pattern.
+// to a [`YRX_PATTERN`] structure for each pattern, except private ones.
 //
 // The `user_data` pointer can be used to provide additional context to your
 // callback function.
@@ -817,7 +834,7 @@ enum YRX_RESULT yrx_scanner_scan_block(struct YRX_SCANNER *scanner,
 enum YRX_RESULT yrx_scanner_finish(struct YRX_SCANNER *scanner);
 
 // Sets a callback function that is called by the scanner for each rule that
-// matched during a scan.
+// matched during a scan, except private rules.
 //
 // The `user_data` pointer can be used to provide additional context to your
 // callback function. If the callback is not set, the scanner doesn't notify

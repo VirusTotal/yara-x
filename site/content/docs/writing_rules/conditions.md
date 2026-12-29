@@ -18,7 +18,7 @@ seo:
   noindex: false # false (default) or true
 ---
 
-The condition is the part of the rule that states under which circumstances.
+The condition is the part of the rule that states under which circumstances
 the rule matches. It can contain the typical boolean operators `and`, `or`,
 and `not`, and relational operators `>=`, `<=`, `<`, `>`, `==` and `!=`. Also,
 the arithmetic operators (`+`, `-`, `*`, `\`, `%`) and bitwise operators (`&`,
@@ -47,7 +47,7 @@ The following table lists the precedence and associativity of all operators. The
 table is sorted in descending precedence order. When parsing an expression,
 operators with the highest precedence will be bound tighter (as if by
 parentheses) to its arguments than any operator with a lower precedence. For
-example, the expressions `1 << a & b` is parsed as `(1 << a) & b`
+example, the expression `1 << a & b` is parsed as `(1 << a) & b`.
 
 Operators that have the same precedence are bound to their arguments in the
 direction of their associativity.
@@ -108,14 +108,15 @@ and support standard escape sequences.
 "Quote: \"double quoted\""
 ```
 
-| Escape sequence | Operator        |
-|-----------------|-----------------|
-| `\\`            | Backslash       |
-| `\"`            | Double quote    |
-| `\n`            | Newline         |
-| `\r`            | Carriage return |
-| `\t`            | Tab             |        
-
+| Escape sequence | Meaning                          |
+|-----------------|----------------------------------|
+| `\\`            | Backslash                        |
+| `\"`            | Double quote                     |
+| `\n`            | Newline                          |
+| `\r`            | Carriage return                  |
+| `\t`            | Tab                              |
+| `\0`            | Null byte                        |
+| `\xNN`          | Byte with hexadecimal value `NN` |
 
 ### Integer literals
 
@@ -147,7 +148,7 @@ readability:
 
 Integers are always 64-bits long, even the results of functions like `uint8`,
 `uint16` and `uint32` are promoted to 64-bits. This is something you must take
-into account, specially while using bitwise operators (for example, `~0x01` is
+into account, especially while using bitwise operators (for example, `~0x01` is
 not `0xFE` but `0xFFFFFFFFFFFFFFFE`).
 
 #### Signed and unsigned integers
@@ -172,8 +173,8 @@ to `18446744073709551615`, or `0xFFFFFFFFFFFFFFFF`) in the following cases:
   (`0xFFFFFFFFFFFFFFFF`).
 * **The `uint64` and `uint64be` functions**, which read 64-bit unsigned integers
   from the scanned data.
-* **Module fields and functions** of type `uint64`. Notice however that the
-  built-in modules don't have fields of this type. Fields like `pe.image_base`
+* **Module fields** of type `uint64`. Notice however that very few fields in the
+  built-in modules have this type. Fields like `pe.image_base`
   or `pe.number_of_exports` are signed integers, like in YARA.
 
 These values can exceed the maximum 64-bit signed value, so they can't be
@@ -340,7 +341,7 @@ rule CountExample {
 }
 ```
 
-The rule above rule matches if the data contains "dummy1" exactly six times,
+The rule above matches if the data contains "dummy1" exactly six times,
 and "dummy2" more than 10 times.
 
 It's also possible to limit the occurrences to some offset range in the scanned
@@ -394,16 +395,16 @@ In the example above the pattern `$a` must be found at some offset between 0 and
 file. Again, numbers are decimal by default.
 
 You can also get the offset of the i-th occurrence of pattern `$a` by using
-`@a[i]`. The indexes are one-based, so the first occurrence would be `@a[1]`
+`@a[i]`. The indexes are one-based, so the first occurrence would be `@a[1]`,
 the second one `@a[2]`, and so on. If you provide an index greater than the
-number of occurrences of the pattern, the result will be a NaN (Not A Number)
-value.
+number of occurrences of the pattern, the result will be
+[undefined]({{< ref "undefined_values.md" >}}).
 
 ## Match lengths
 
 For many regular expressions and hex patterns containing jumps, the length of
-the match will vary. If you have the regular expression `/fo*/` the strings "
-fo", "foo" and "fooo" can be matches, all of them with a different length.
+the match will vary. If you have the regular expression `/fo*/` the strings
+"fo", "foo" and "fooo" can be matches, all of them with a different length.
 
 You can use the length of the match as part of your condition by using the
 character `!` in front of the pattern identifier, in a similar way you use
@@ -413,8 +414,8 @@ abbreviated form of `!a[1]`.
 
 ## File size
 
-Pattern identifiers are not the only variables that can appear in a condition (
-in fact, rules can be defined without patterns, as will be shown below), there
+Pattern identifiers are not the only variables that can appear in a condition
+(in fact, rules can be defined without patterns, as will be shown below), there
 are other special variables that can be used as well. One of these special
 variables is `filesize`, which holds, as its name indicates, the size of
 the file being scanned. The size is expressed in bytes.
@@ -473,7 +474,7 @@ greater than `0x7FFFFFFFFFFFFFFF` are never negative. IEEE 754 floating
 point numbers are read using `floatXX`. The order in which multiple bytes are
 read defaults to little-endian. If you want to read a big-endian number use the
 corresponding function ending in `be`. The offset parameter can be any
-expression returning an unsigned integer, including the return value of one the
+expression returning an integer, including the return value of one of the
 `uintXX` functions. Let's see a rule to distinguish PE files:
 
 ```yara
@@ -489,7 +490,7 @@ rule IsPE {
 ## Sets of patterns
 
 There are circumstances in which it is necessary to express that the data should
-contain a certain number patterns from a given set. None of the patterns in the
+contain a certain number of patterns from a given set. None of the patterns in the
 set are required to be present, but at least some of them should be. In these
 situations the `of` operator can be used.
 
@@ -547,16 +548,17 @@ rule OfExample4 {
 }
 ```
 
-In all the examples above, the number of patterns have been specified by a
-numeric constant, but any expression returning a numeric value can be used. The
-keywords `any`, `all` and `none` can be used as well.
+In all the examples above, the number of patterns has been specified by a
+numeric constant, but any expression returning an integer can be used, or
+a percentage like in `50% of them`. The keywords `any`, `all` and `none` can be
+used as well.
 
 ```yara
 all of them       // all patterns in the rule
 any of them       // any patterns in the rule
 all of ($a*)      // all patterns whose identifier starts by $a
 any of ($a,$b,$c) // any of $a, $b or $c
-1 of ($*)         // same that "any of them"
+1 of ($*)         // same as "any of them"
 none of ($b*)     // none of the set of patterns that start with "$b"
 ```
 
@@ -681,8 +683,8 @@ rule AnonymousStrings {
 
 As seen in [Finding patterns at specific
 offsets](#finding-patterns-at-specific-offsets), the offsets where a given
-patternst appears can be accessed by using the syntax: `@a[i]`, where `i` is
-an index indicating which occurrence of the pattern `$a` you are referring to.
+pattern appears can be accessed by using the syntax: `@a[i]`, where `i` is
+an index indicating which occurrence of the pattern `$a` you are referring to
 (`@a[1]`, `@a[2]`,...). Sometimes you will need to iterate over some of these
 offsets and guarantee they satisfy a given condition. In such cases you can use
 the `for..in` syntax, for example:
@@ -698,10 +700,8 @@ rule Occurrences {
 ```
 
 The previous rule says that the first occurrence of `$b` should be 10 bytes
-after
-the first occurrence of `$a`, and the same should happen with the second and
-third
-occurrences of the two patterns.
+after the first occurrence of `$a`, and the same should happen with the second
+and third occurrences of the two patterns.
 
 The same condition could be written also as:
 
@@ -845,10 +845,10 @@ pe.sections[0].name == ".text" and
 pe.sections[0].characteristics == 0xC0000000 and
 pe.sections[0].raw_data_size == 0x2000 and
 pe.sections[0].raw_data_offset == 0x1000 and
-pe.sections[pe.number_of_sections - 1].name == ".tls" and
-pe.sections[pe.number_of_sections - 1].characteristics == 0xC0000000 and
-pe.sections[pe.number_of_sections - 1].raw_data_size == 0x1000 and
-pe.sections[pe.number_of_sections - 1].raw_data_offset == 0x4000
+pe.sections[pe.sections.len() - 1].name == ".tls" and
+pe.sections[pe.sections.len() - 1].characteristics == 0xC0000000 and
+pe.sections[pe.sections.len() - 1].raw_data_size == 0x1000 and
+pe.sections[pe.sections.len() - 1].raw_data_offset == 0x4000
 ```
 
 can be rewritten as:
@@ -856,7 +856,7 @@ can be rewritten as:
 ```yara
 with 
     fs = pe.sections[0], 
-    ls = pe.sections[pe.number_of_sections - 1] : (
+    ls = pe.sections[pe.sections.len() - 1] : (
         fs.name == ".text" and
         fs.characteristics == 0xC0000000 and
         fs.raw_data_size == 0x2000 and

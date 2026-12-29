@@ -10,7 +10,7 @@ file that may be useful while creating YARA rules.
 This document will guide you through the process of creating a YARA module.
 For illustrative purposes we are going to create a `text` module that allows
 creating YARA rules for plain-text files, based on the number of lines and
-words
+words.
 
 - [Defining the module's structure](#defining-the-modules-structure)
 - [Proto2 vs Proto3](#proto2-vs-proto3)
@@ -54,8 +54,7 @@ used in your rules. In YARA-X this structure is defined by using
 [Protocol Buffers](https://developers.google.com/protocol-buffers) (protobuf
 from now on). The first thing you must do when creating your module is
 writing the protobuf that defines the module's structure. If you are not
-familiar
-with protobufs we recommend you to start by exploring its documentation and
+familiar with protobufs we recommend you to start by exploring its documentation and
 getting used to its syntax. You don't need to become an expert in protobufs for
 being able to define a YARA module, but some familiarity will certainly help.
 
@@ -108,7 +107,7 @@ used later in the `proto` file. This line is required.
 ----
 
 **NOTE**: If you are curious about the content of `yara.proto` you can find it
-at`yara-x-proto/src/yara.proto`.
+at `proto/src/yara.proto`.
 
 ----
 
@@ -146,16 +145,13 @@ for importing the module in a YARA rule, in this case our module will be importe
 with `import "text"`.
 
 The `cargo_feature` option indicates the name of the feature that controls
-whether
-the module is built or not. If this option is not specified the module is always
+whether the module is built or not. If this option is not specified the module is always
 built, but if you specify a feature name, this feature name must also be
-included
-in the `Cargo.toml` file, and the module will be built only when this `cargo`
+included in the `Cargo.toml` file, and the module will be built only when this `cargo`
 feature is enabled.
 
-The `root_message` option a very important option indicating which is the
-module's
-root structure, it must contain the name of some structure (a.k.a. message)
+The `root_message` option is a very important option indicating which is the
+module's root structure, it must contain the name of some structure (a.k.a. message)
 defined in the `.proto` file. In our case the value for `root_message` is
 `"text.Text"` because we have defined our module's structure in a message named
 `Text`, which is under package `text`. In general the value in this field will
@@ -184,9 +180,8 @@ explore the
 protobuf's [documentation](https://developers.google.com/protocol-buffers).
 
 Also notice that we are defining our fields as `optional`. In `proto2` fields
-must be either `optional` or `required`, while in `proto3` they are always
-optional and can't be forced to be required. We are going to discuss this topic
-more in-depth in the [Proto2 vs Proto3](#proto2-vs-proto3) section.
+must be either `optional`, `required` or `repeated`, while in `proto3` they are
+never required. We are going to discuss this topic more in-depth in the [Proto2 vs Proto3](#proto2-vs-proto3) section.
 
 With this we have defined a very simple module that could be used in a YARA
 rule like this:
@@ -239,7 +234,7 @@ fields are handled.
 In `proto2`, when some structure contains a `required` field, this field must
 be initialized to some value before the structure gets serialized. If you don't
 provide a value for a `required` field, an error occurs while serializing the
-structure. In the other hand, `optional` fields don't need to be initialized,
+structure. On the other hand, `optional` fields don't need to be initialized,
 they simply won't be included in the serialized data, and they will be missing
 after the data is deserialized. In fact, if you have a
 field `optional int64 foo`
@@ -262,7 +257,7 @@ This subtle difference is important when creating a YARA module, because
 YARA has the concept of `undefined` values. A value in YARA is `undefined` when
 it hasn't been initialized to some meaningful value. When `proto2` is used for
 defining the structure of your module, uninitialized fields will have an
-`undefined` value. In the other hand, when `proto3` is used all fields will
+`undefined` value. On the other hand, when `proto3` is used all fields will
 have a value, even if you don't initialize it explicitly. If a field is not
 initialized it will have its corresponding default value.
 
@@ -294,7 +289,7 @@ Here, `[(yara.field_options).fmt = "x"]` instructs YARA to portray the magic
 field in hexadecimal format (i.e., "x"). Consequently, the output will display
 `magic: 0xfeedfacf` instead of the less readable `magic: 4277009103`.
 
-Supported format options also includes `"t"` for timestamps. For example:
+Supported format options also include `"t"` for timestamps. For example:
 
 ```
 optional uint32 my_timestamp = 1 [(yara.field_options).fmt = "t"];
@@ -309,14 +304,14 @@ my_timestamp: 999999999 # 2001-09-09 01:46:39 UTC
 ## Implementing the module's main function
 
 Once you have a `.proto` file that describes the structure of your module you
-need write the logic that parses every scanned file and fills the module's
+need to write the logic that parses every scanned file and fills the module's
 structure with the data obtained from the file. This is done by implementing
 a function that will act as the entry point for your module.
 
 There are two options for creating our `text` module:
 
 * Creating a `text.rs` file in `lib/src/modules`.
-* Creating a directory `lib/src/modules/text` containing a`mod.rs` file.
+* Creating a directory `lib/src/modules/text` containing a `mod.rs` file.
 
 For simple modules that can be contained in a single `.rs` file the first
 approach is enough. For more complex modules with multiple source files the
@@ -375,7 +370,8 @@ fn main(_ctx: &mut ModuleContext, data: &[u8]) -> Result<Text, ModuleError> {
 register_module!("text", Text, main);
 ```
 
-The module's main function is called for every file scanned by YARA. This
+The module's main function is called for every file scanned with rules that import
+the module, unless the caller supplies the module's output. This
 function receives a mutable reference to a `ModuleContext` and a byte slice with
 the content of the file being scanned. It returns a `Result` containing the
 `Text` structure that was generated from the `text.proto` file (or a `ModuleError`).
@@ -433,11 +429,10 @@ it!
 
 After creating the files `lib/src/modules/protos/text.proto` and
 `lib/src/modules/text.rs` we are almost ready for building the module into
-YARA. But there are few more pending steps.
+YARA. But there are a few more pending steps.
 
 The first thing that you must know is that your module is behind a `cargo`
-feature
-flag. The module won't be built into YARA unless you tell `cargo` to do so. The
+feature flag. The module won't be built into YARA unless you tell `cargo` to do so. The
 name of the feature controlling your module is `text-module`, and this feature
 must be added to the `[features]` section in the `lib/Cargo.toml` file (not
 the top-level `Cargo.toml`, but the one in the `lib` directory)
@@ -448,23 +443,21 @@ text-module = []  # Add this line to lib/Cargo.toml
 ```
 
 Additionally, if you want your module to be included by default in YARA, add
-the feature name to the `default` list in the `[features]` section of
+the feature name to the `default-modules` list in the `[features]` section of
 `lib/Cargo.toml`:
 
 ```toml
 [features]
 text-module = []
 
-# Features that are enabled by default.
-default = [
-    "constant-folding",
-    "test_proto2-module",
-    "test_proto3-module",
+default-modules = [
+    "console-module",
+    # ... more modules
     "text-module"  # The text module will be included by default
 ]
 ```
 
-If the module's feature flag is not added to the `default` list, you must
+If the module's feature flag is not added to the `default-modules` list, you must
 explicitly tell `cargo` that you want to build YARA with your module:
 
 ```shell
@@ -473,8 +466,8 @@ cargo build --features=text-module
 
 ---
 
-**NOTE**: The name of the feature flag depends on the module's name. If the
-module's name is `foobar`, the feature flag is `foobar-module`.
+**NOTE**: By convention, if the module's name is `foobar` the feature flag is
+`foobar-module`. It must be the one specified in the `cargo_feature` option.
 
 ---
 
@@ -494,10 +487,10 @@ corresponding line. Let's take a look at the implementation:
 ```rust
 #[module_export]
 fn get_line(ctx: &mut ScanContext, n: i64) -> Option<RuntimeString> {
-    let cursor = io::Cursor::new(ctx.scanned_data());
+    let cursor = io::Cursor::new(ctx.scanned_data()?);
 
     if let Some(Ok(line)) = cursor.lines().nth(n as usize) {
-        Some(RuntimeString::from_slice(ctx, line))
+        Some(RuntimeString::from_slice(ctx, line.as_bytes()))
     } else {
         None
     }
@@ -518,8 +511,8 @@ from YARA. In our example, the `n: i64` argument is where we pass the line
 number to the function.
 
 As types in YARA are limited to integers, floats, booleans and strings, the
-types that you can use for function arguments or return types is limited to
-a handful of Rust types. The following tables summarizes the accepted argument
+types that you can use for function arguments or return types are limited to
+a handful of Rust types. The following tables summarize the most common argument
 and return types:
 
 ###### Valid function arguments
@@ -558,7 +551,7 @@ world.
 Also notice that string types are always passed around in the form of a
 `RuntimeString` instance, which represents an arbitrary sequence of bytes. The
 standard Rust types (`String`, `&str`, `&[u8]`, etc) are not allowed. In the
-next section were going to discuss more about how to receive and return strings
+next section we are going to discuss more about how to receive and return strings
 in module functions.
 
 In our example, the `get_line` function is defined at the top level of the
@@ -579,9 +572,9 @@ message MyModule {
 ```
 
 Here `MyModule` is the module's root structure, and it has a
-field `some_structure`
+field `some_struct`
 described by `SomeStruct`. What if you want a function `some_function` that
-appears to be a member of `some_structure`? In other words, you want to invoke
+appears to be a member of `some_struct`? In other words, you want to invoke
 your function in YARA like this...
 
 ```yara
@@ -589,7 +582,7 @@ import "my_module"
 
 rule my_rule {
     condition:
-        my_module.some_structure.some_function()
+        my_module.some_struct.some_function()
 }
 ```
 
@@ -599,8 +592,8 @@ This is done by providing a `name` argument to the `module_export` attribute.
 For example:
 
 ```rust
-#[module_export(name = "some_structure.some_function")]
-pub(crate) fn some_function(ctx: &mut ScanContext) {
+#[module_export(name = "some_struct.some_function")]
+pub(crate) fn some_function(ctx: &mut ScanContext) -> i64 {
     // ...  
 }
 ```
@@ -610,9 +603,8 @@ is ignored, and the explicitly provided name is used instead. This name is the
 full path of the function, relative to the module.
 
 This mechanism for choosing the name of your function explicitly also comes
-handy  
-for function overloading (i.e: using the same name for functions that differ in
-their signatures). For example, suppose that you want to implement a `add`
+handy for function overloading (i.e: using the same name for functions that differ in
+their signatures). For example, suppose that you want to implement an `add`
 function that can receive either integer or floating point numbers. The Rust
 language doesn't support function overloading, but you can provide two different
 implementations and force them to have the same name in YARA.
@@ -650,7 +642,7 @@ passed as arguments to functions. Functions won't return instances of
 scanned data. This variant is useful when you want to return some string that
 is part of the scanned data, without having to make a copy of it. Internally,
 this variant simply contains the offset within the data where the string starts
-and its length, so it's a very similar to Rust slices.
+and its length, so it's very similar to Rust slices.
 
 `RuntimeString::Rc` is a reference-counted string that is released when all
 references are dropped. This is the variant used when the string you are
@@ -662,7 +654,7 @@ you to obtain a reference to the actual string. This method receives
 a `&ScanContext`
 and returns a `&BStr`. The `&BStr` type is equivalent to `&str`, but it doesn't
 require that the string must be a valid UTF-8, as `&str` does. Aside from that,
-`&BStr` behaves almost exactly to `&str` and has the same methods. You can find
+`&BStr` behaves almost exactly like `&str` and has the same methods. You can find
 more information in the documentation for
 the [bstr](https://docs.rs/bstr/latest/bstr/)
 crate.
@@ -671,18 +663,18 @@ For creating an instance of `RuntimeString` you must either
 use `RuntimeString::new`
 or `RuntimeString::from_slice`. `RuntimeString::new` creates the runtime string
 by taking ownership of a `String`, `Vec<u8>`, or any type that implements
-`Into<Vec<u8>`.
+`Into<Vec<u8>>`.
 
-In the other hand, `RuntimeString::from_slice` receives a `&[u8]`
+On the other hand, `RuntimeString::from_slice` receives a `&[u8]`
 and creates the runtime string by making a copy of the slice, except if the
-slice lies within the boundaries of the scanned data, in which case the returned
-variant is `RuntimeString::ScannedDataSlice`.
+slice lies within the boundaries of the scanned data and is not longer than 65535
+bytes, in which case the returned variant is `RuntimeString::ScannedDataSlice`.
 
 ```rust
 /// A function that always returns the string "foo".
 #[module_export]
 fn foo(ctx: &mut ScanContext) -> RuntimeString {
-    RuntimeString::from_slice("foo".as_bytes())
+    RuntimeString::from_slice(ctx, "foo".as_bytes())
 }
 ```
 
@@ -692,7 +684,7 @@ fn foo(ctx: &mut ScanContext) -> RuntimeString {
 fn uppercase(ctx: &mut ScanContext, s: RuntimeString) -> RuntimeString {
     // Obtain a &BStr pointing to the actual string content. 
     let s = s.as_bstr(ctx);
-    // &BStr has the same methods than &str, including to_uppercase. 
+    // &BStr has the same methods as &str, including to_uppercase. 
     let s = s.to_uppercase();
     // Returns RuntimeString::Rc with the new string.
     RuntimeString::new(s)
@@ -707,9 +699,9 @@ fn uppercase(ctx: &mut ScanContext, s: RuntimeString) -> RuntimeString {
 #[module_export]
 fn head(ctx: &mut ScanContext, n: i64) -> Option<RuntimeString> {
     // Get the first n bytes, or return None.
-    let head = ctx.scanned_data().get(0..n as usize)?;
+    let head = ctx.scanned_data()?.get(0..n as usize)?;
     // Returns RuntimeString::ScannedDataSlice, as the `head` slice is contained
-    // within the scanned data.
+    // within the scanned data. Slices longer than 65535 bytes are copied instead.
     Some(RuntimeString::from_slice(ctx, head))
 }
 ```
@@ -751,7 +743,7 @@ fn avg_words_per_line(ctx: &mut ScanContext) -> Option<f64> {
 The secret is in this line:
 
 ```rust
-let text = ctx.module_output::<Text>() ?;
+let text = ctx.module_output::<Text>()?;
 ```
 
 The `ScanContext` type has a `module_output` method that is generic over
@@ -768,7 +760,7 @@ we want to add a new feature to our `text` module that detects the language in
 which the text is written. For that, we are going to rely on the existing crate
 [lingua](https://docs.rs/lingua/1.4.0/lingua/).
 
-The first step is adding the `lingua` to the `[dependencies]` section in
+The first step is adding `lingua` to the `[dependencies]` section in
 `lib/Cargo.toml`, as any other dependency for the project. For example:
 
 ```toml
@@ -776,9 +768,9 @@ The first step is adding the `lingua` to the `[dependencies]` section in
 lingua = { version = "1.4.0", optional = true }
 ```
 
-Notice the use `optional = true` for preventing this crate from being compiled
+Notice the use of `optional = true` for preventing this crate from being compiled
 by default. We want to build the `lingua` crate only when the `text-module`
-feature flag is set. This done by adding `"dep:lingua"` to the feature as
+feature flag is set. This is done by adding `"dep:lingua"` to the feature as
 shown below.
 
 ```toml
@@ -794,8 +786,8 @@ use lingua::LanguageDetectorBuilder;
 
 #[module_export]
 fn language(ctx: &ScanContext) -> Option<i64> {
-    let data = ctx.scanned_data();
-    // Use `as_bstr()` for getting the scanned data as a `&BStr` instead of a
+    let data = ctx.scanned_data()?;
+    // Use `as_bstr()` for getting the scanned data as a `&BStr` instead of
     // a `&[u8]`. Then call `to_str` for converting the `&BStr` to `&str`. This
     // operation can fail if the scanned data is not valid UTF-8, in that case
     // returns `None`, which is interpreted as `undefined` in YARA.
@@ -848,11 +840,11 @@ Now let's rewrite the `language` function:
 
 ```rust
 #[module_export]
-fn lang(ctx: &ScanContext) -> Option<i64> {
-    let data = ctx.scanned_data();
-    // Use `as_bstr()` for getting the scanned data as a `&BStr` instead of a
+fn language(ctx: &ScanContext) -> Option<i64> {
+    let data = ctx.scanned_data()?;
+    // Use `as_bstr()` for getting the scanned data as a `&BStr` instead of
     // a `&[u8]`. Then call `to_str` for converting the `&BStr` to `&str`. This
-    // operation can fail if the context is not valid UTF-8, in that case
+    // operation can fail if the scanned data is not valid UTF-8, in that case
     // returns `None`, which is interpreted as `undefined` in YARA.
     let text = data.as_bstr().to_str().ok()?;
 
@@ -903,7 +895,7 @@ rule text_in_english {
 }
 ```
 
-In our example the values in the enum started at 1 and where consecutive. But
+In our example the values in the enum started at 1 and were consecutive. But
 this is not a requirement, you can associate arbitrary values to each enum
 item, and use hexadecimal numbers for better legibility. The following enum is
 also valid:
@@ -937,16 +929,14 @@ enum item, and it allows setting values from `i64::MIN` to `i64::MAX`.
 
 As you may have noticed in the examples above, the name path for accessing some
 enum value in your YARA rules includes the name of the enum itself. For
-instance,
-if you want to use the `Low` value from the `Threshold` enum, declared in some
+instance, if you want to use the `Low` value from the `Threshold` enum, declared in some
 `acme` module, you would write `acme.Threshold.Low`.
 
-The recommended way for naming enums and is that the enum's name itself should
+The recommended way for naming enums is that the enum's name itself should
 describe the whole class of values it contains, and items in the enum should
 describe specific items (i.e: `acme.Threshold.Low` is preferred over
 `acme.ThresholdLow` or `acme.Threshold_Low`). However, some existing YARA
-modules
-don't follow this guideline, and have a multiple groups of constants defined at
+modules don't follow this guideline, and have multiple groups of constants defined at
 the module's top level. For example, the `macho` module contains, among others,
 the following constants (their values are included for reference):
 
@@ -962,7 +952,7 @@ the following constants (their values are included for reference):
 
 All these constants can't be put together in a single enum, as some of them
 share the same value, (e.g: both `CPU_SUBTYPE_586` and `CPU_SUBTYPE_ARM_V4T`
-are equal to `0x05`), and protobuf enums can't have duplicated values. The
+are equal to `0x05`), and protobuf enums can't have duplicated values by default. The
 solution could be grouping them in different enums, like for example:
 
 ```protobuf
@@ -985,7 +975,7 @@ enum CPU_SUBTYPE_ARM {
 }
 ```
 
-The problem with this approach is that you would need use expressions like these
+The problem with this approach is that you would need to use expressions like these
 in your YARA rules:
 
 - `macho.CPU_TYPE.ARM`
@@ -994,7 +984,7 @@ in your YARA rules:
 
 This may be ok if you are writing a new module, but it's not enough if you are
 porting an existing module like `macho`, where maintaining the same names for
-constants is a must. What to do then? Inline enums comes to your rescue.
+constants is a must. What to do then? Inline enums come to your rescue.
 
 An inline enum is one that puts their items directly at the module's top level,
 or the structure where the enum is declared, without introducing an additional
@@ -1023,8 +1013,9 @@ enum CPU_SUBTYPE_ARM {
 }
 ```
 
-With the enums above you can refer to `macho.CPU_TYPE_X86` and instead of
-`macho.CPU_TYPE.CPU_TYPE_X86` and `macho.CPU_SUBTYPE_INTEL.CPU_SUBTYPE_I386`.
+With the enums above you can refer to `macho.CPU_TYPE_X86` and
+`macho.CPU_SUBTYPE_I386` instead of `macho.CPU_TYPE.CPU_TYPE_X86` and
+`macho.CPU_SUBTYPE_INTEL.CPU_SUBTYPE_I386`.
 
 ## Creating a module in an external crate
 
@@ -1131,30 +1122,23 @@ A few things to note here:
   injects the output via `set_module_output`), it can be omitted.
 * The macro automatically sets the Rust module name path via `module_path!()` so that YARA can find any callable functions.
 
-If a custom module shares its name with a built-in module, the built-in one
-takes precedence and your registration is silently ignored.
+The name of a custom module must be different from the names of the built-in
+modules.
 
 ### Adding callable functions to an external module
 
 Custom modules can also export functions that are callable from YARA rules, the
-same way built-in modules do with `#[module_export]`. From an external crate
-you use the same attribute, but you must pass an extra `yara_x_crate`
-argument so that the macro can generate fully-qualified type references:
+same way built-in modules do with `#[module_export]`. The attribute is included
+in the prelude, together with the `ScanContext` type:
 
 ```rust
-pub mod fns {
-    use yara_x::ScanContext;
+use yara_x::mods::prelude::*;
 
-    #[yara_x::module_export(yara_x_crate = "yara_x")]
-    pub fn add(_ctx: &ScanContext, a: i64, b: i64) -> i64 {
-        a + b
-    }
+#[module_export]
+pub fn add(_ctx: &ScanContext, a: i64, b: i64) -> i64 {
+    a + b
 }
 ```
-
-The `yara_x_crate = "yara_x"` argument is required whenever the macro is used
-outside of the `yara-x` source tree. Without it the macro generates bare type
-names (`Caller`, `ScanContext`, etc.) that are only in scope inside `yara-x`.
 
 The function signature rules are exactly the same as for built-in modules—
 see [Valid function arguments](#valid-function-arguments) and
@@ -1174,13 +1158,13 @@ rule add_works {
 ### Overriding the module output at scan time
 
 Sometimes you already have the data your module would expose, and you don't
-want to re-derive it inside `main_fn`. The `Scanner` API lets you inject a
-pre-built protobuf directly, bypassing `main_fn` entirely for that scan:
+want to re-derive it inside the main function. The `Scanner` API lets you inject
+a pre-built protobuf directly, bypassing the main function for that scan:
 
 ```rust
-let rules = yara_x::Compiler::new()
-    .add_source(r#"import "foobar" rule r { condition: foobar.count == 99 }"#)?
-    .build();
+let rules = yara_x::compile(
+    r#"import "foobar" rule r { condition: foobar.count == 99 }"#,
+)?;
 
 let mut out = Foobar::new();
 out.count = Some(99);
@@ -1191,7 +1175,7 @@ scanner.scan(data)?;
 ```
 
 `set_module_output` identifies the target module by the type of the message
-you pass in. YARA matches it against the `root_descriptor` you registered, so
+you pass in. YARA matches it against the message type you registered, so
 the type must be exactly the message type declared as your module's root.
 
 ### Ensuring the module is linked
@@ -1276,10 +1260,10 @@ crate-type = ["cdylib"]
 [dependencies]
 yara-x-py = { package = "yara-x-py", version = "1.19.0" }
 my-custom-module = { path = "../my-custom-module" }
-pyo3 = { version = "0.29.2", features = ["abi3", "abi3-py38", "extension-module"] }
+pyo3 = { version = "0.30.1", features = ["abi3", "abi3-py311", "extension-module"] }
 
 [build-dependencies]
-pyo3-build-config = "0.29.2"
+pyo3-build-config = "0.30.1"
 ```
 
 `src/lib.rs`:
@@ -1306,9 +1290,9 @@ expecting a particular format and input structure to use them:
 
 1. File converted
    to [Intel Hex](https://developer.arm.com/documentation/ka003292/latest/)
-   format format
+   format
 2. Intel Hex format output zipped
-3. End file named <sha_256>.in.zip
+3. End file named `<sha_256>.in.zip`
 
 ### Structuring Testdata Input
 

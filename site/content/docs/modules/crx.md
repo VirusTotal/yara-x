@@ -78,6 +78,7 @@ rule ProtocolPreregistration {
 | description               | string          |
 | raw_name                  | string          |
 | raw_description           | string          |
+| minimum_chrome_version    | string          |
 | homepage_url              | string          |
 | permissions               | string array    |
 | host_permissions          | string array    |
@@ -101,9 +102,9 @@ import "crx"
 
 rule crx_verified {
     condition:
-        for any signature in crx.signatures {
+        for any signature in crx.signatures : (
            signature.verified
-        }
+        )
 }
 ```
 

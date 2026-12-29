@@ -20,16 +20,16 @@ seo:
 
 YARA-X uses a configuration file for controlling the behavior of different
 commands. The file is written in [TOML](https://toml.io/) format, and it
-currently
-supports the `fmt` and `check` commands. More may be added in the future.
+currently supports the `fmt` and `check` commands, and choosing which warnings
+are shown. More may be added in the future.
 
 The `yr` command looks in `${HOME}/.yara-x.toml` when starting up. If that file
-does not exist the default values are used.
+does not exist the default values are used. You can use a different file with the
+`--config` (or `-C`) option.
 
 This is the definitive list of supported configuration options, invalid keys
 or incorrect types will result in a parsing error while loading the
-configuration
-file.
+configuration file.
 
 ## The [fmt] section
 
@@ -60,7 +60,7 @@ These options control the formatting of rules:
   // rule.indent_section_headers = false
   rule a {
   condition:
-  true
+    true
   }
   ```
 
@@ -68,7 +68,7 @@ These options control the formatting of rules:
   // rule.indent_section_headers = true (default)
   rule a {
     condition:
-    true
+      true
   }
   ```
 
@@ -84,10 +84,11 @@ These options control the formatting of rules:
 
   ```
   // rule.indent_section_contents = true (default)
-  rule a { 
+  rule a {
     condition:
       true
   }
+  ```
 
 - `rule.newline_before_curly_brace`: Ensures a newline appears before the
   opening `{` of the rule body when set to `true`.
@@ -96,7 +97,7 @@ These options control the formatting of rules:
   // rule.newline_before_curly_brace = false (default)
   rule a {
     condition:
-    true
+      true
   }
   ```
 
@@ -113,23 +114,28 @@ These options control the formatting of rules:
   section header, except the first one.
 
   ```
-  // rule.empty_line_before_section_header = false (default)
+  // rule.empty_line_before_section_header = false
   rule a {
     meta:
       date = "20240705"
     strings:
       $ = "AXSERS"
+    condition:
+      any of them
   }
   ```
 
   ```
-  // rule.empty_line_before_section_header = true
+  // rule.empty_line_before_section_header = true (default)
   rule a {
     meta:
       date = "20240705"
   
     strings:
       $ = "AXSERS"
+  
+    condition:
+      any of them
   }
   ```
 
@@ -141,6 +147,9 @@ These options control the formatting of rules:
   rule a {
     strings:
       $ = "AXSERS"
+  
+    condition:
+      any of them
   }
   ```
 
@@ -150,46 +159,62 @@ These options control the formatting of rules:
     strings:
   
       $ = "AXSERS"
+  
+    condition:
+  
+      any of them
   }
   ```
 
 - `meta.align_values`: Aligns metadata values for better readability.
 
    ```
-   // meta.align_values = false (default)
+   // meta.align_values = false
    rule a {
      meta:
        key = "a"
        long_key = "b"
+   
+     condition:
+       true
    }         
    ```
 
    ```
-   // meta.align_values = true
+   // meta.align_values = true (default)
    rule a {
      meta:
        key      = "a"
        long_key = "b"
+   
+     condition:
+       true
    }   
    ```
 
 - `patterns.align_values`: Aligns pattern values in a similar manner.
 
    ```
-   // patterns.align_values = false (default)
+   // patterns.align_values = false
    rule a {
      strings:
        $s = "a"
        $long = "b"
+   
+     condition:
+       any of them
    }         
    ```
 
    ```
-   // patterns.align_values = true
+   // patterns.align_values = true (default)
    rule a {
      strings:
        $s    = "a"
        $long = "b"
+   
+     condition:
+       any of them
    }   
    ```
 
@@ -238,8 +263,7 @@ allowed.
 - The `date` field must be an integer but is optional.
 - The `file` field must contain a valid hash (`md5`, `sha1`, or `sha256`)
   and is required. If the field is not present or has the wrong type it will
-  cause
-  an error instead of a warning.
+  cause an error instead of a warning.
 - The `severity` field must be a string that matches the regexp `(LOW|HIGH)`.
 
 Supported metadata types are `"string"`, `"integer"`, `"float"`, `"bool"`,
@@ -294,7 +318,7 @@ New in version 1.2.0
 The `[warnings]` section allows you to configure which warnings are shown when
 compiling your rules. 
 
-While you can disable specific warnings using the [`--disable-warnings`]({{< ref "commands.md" >}}#--disable-warnings) 
+While you can disable specific warnings using the [`--disable-warnings`]({{< ref "commands.md" >}}#--disable-warningswarning_id--w)
 command-line option, doing so for every invocation of the CLI becomes tedious.
 
 To simplify this, you can permanently disable specific warnings in your 
@@ -306,9 +330,9 @@ configuration file:
 text_as_hex = { disabled = true }
 ```
 
-In the example above, the `text_as_hex` warning is disabled globally for all
-CLI invocations. You can disable multiple warnings by listing them in the
-same section:
+In the example above, the `text_as_hex` warning is disabled for all the commands
+that compile rules, except `yr check`. You can disable multiple warnings by
+listing them in the same section:
 
 ```toml
 [warnings]
@@ -349,5 +373,4 @@ error = true
 [warnings]
 text_as_hex = { disabled = true }
 unsatisfiable_expr = { disabled = true }
-```
 ```

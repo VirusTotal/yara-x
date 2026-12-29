@@ -39,6 +39,14 @@ include "../includes/other.yar"
 ```
 
 When resolving included files, YARA-X searches the directories specified with
-the `--include-dir` (or `-I`) option. These directories are checked in the order
+the `--include-dir` option. These directories are checked in the order
 they were provided. If no include directories are specified, YARA-X will look
 for the included files in the current working directory.
+
+When the `include` statement is in a file that was itself included by some other
+file, YARA-X looks first in the directory that contains the file with the
+statement.
+
+In all cases the included file must be inside one of the include directories, or
+inside the current working directory if no include directories are specified. A
+path like `../includes/other.yar` can't be used for leaving them.

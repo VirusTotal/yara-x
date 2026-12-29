@@ -35,10 +35,10 @@ rule GetHashCodeMethod {
         )
 }
 
-rule BlopStream {
+rule BlobStream {
     condition:
         for any stream in dotnet.streams :( 
-            stream.name == "#Blop"
+            stream.name == "#Blob"
         )
 }
 ```
@@ -66,13 +66,17 @@ rule BlopStream {
 | streams                      | [Stream](#stream) array           |
 | guids                        | string array                      |
 | constants                    | string array                      |
-| assembly                     | [Assembly](#assembly) array       |
+| assembly                     | [Assembly](#assembly)             |
 | assembly_refs                | [AssemblyRef](#assemblyref) array |
 | resources                    | [Resource](#resource) array       |
 | classes                      | [Class](#class) array             |
 | field_offsets                | integer array                     |
 | user_strings                 | string array                      |
 | modulerefs                   | string array                      |
+
+The fields that contain the length of some array, like `number_of_streams`, are
+deprecated. Use the `.len()` method instead (e.g: `dotnet.streams.len()`). The
+same applies to the `number_of_` fields in [Class](#class) and [Method](#method).
 
 ### Assembly
 
