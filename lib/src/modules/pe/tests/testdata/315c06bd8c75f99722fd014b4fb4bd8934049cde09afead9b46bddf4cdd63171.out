@@ -1,0 +1,295 @@
+is_pe: true
+machine: MACHINE_I386
+subsystem: SUBSYSTEM_WINDOWS_GUI
+os_version:
+    major: 5
+    minor: 1
+subsystem_version:
+    major: 5
+    minor: 1
+image_version:
+    major: 0
+    minor: 0
+linker_version:
+    major: 10
+    minor: 0
+opthdr_magic: IMAGE_NT_OPTIONAL_HDR32_MAGIC
+characteristics: 0x102  # EXECUTABLE_IMAGE | MACHINE_32BIT
+dll_characteristics: 0x8140  # DYNAMIC_BASE | NX_COMPAT | TERMINAL_SERVER_AWARE
+timestamp: 1564384081  # 2019-07-29 07:08:01 UTC
+image_base: 0x400000
+checksum: 78301
+base_of_code: 0x3b000
+base_of_data: 0x4c000
+entry_point: 0x107f0
+entry_point_raw: 0x4b3f0
+section_alignment: 0x1000
+file_alignment: 0x200
+loader_flags: 0x0
+size_of_optional_header: 0xe0
+size_of_code: 0x11000
+size_of_initialized_data: 0x1000
+size_of_uninitialized_data: 0x3a000
+size_of_image: 0x4d000
+size_of_headers: 0x1000
+size_of_stack_reserve: 0x100000
+size_of_stack_commit: 0x1000
+size_of_heap_reserve: 0x100000
+size_of_heap_commit: 0x1000
+pointer_to_symbol_table: 0x0
+win32_version_value: 0
+number_of_symbols: 0
+number_of_rva_and_sizes: 16
+number_of_sections: 3
+number_of_imported_functions: 10
+number_of_delayed_imported_functions: 0
+number_of_resources: 0
+number_of_version_infos: 0
+number_of_imports: 7
+number_of_delayed_imports: 0
+number_of_exports: 0
+number_of_signatures: 1
+rich_signature:
+    offset: 0x80
+    length: 0x50
+    key: 625793908
+    raw_data: "0\xba\"vt\xdbL%t\xdbL%t\xdbL%\x1b\xad\xe7%^\xdbL%\x1b\xad\xd2%c\xdbL%\x1b\xad\xe6%\xf4\xdbL%\x9c\xc4F%x\xdbL%}\xa3\xdf%{\xdbL%t\xdbM%\xec\xdbL%\x1b\xad\xe3%s\xdbL%\x1b\xad\xd1%u\xdbL%"
+    clear_data: "DanS\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00ov\xab\x00*\x00\x00\x00ov\x9e\x00\x17\x00\x00\x00ov\xaa\x00\x80\x00\x00\x00\xe8\x1f\n\x00\x0c\x00\x00\x00\tx\x93\x00\x0f\x00\x00\x00\x00\x00\x01\x00\x98\x00\x00\x00ov\xaf\x00\x07\x00\x00\x00ov\x9d\x00\x01\x00\x00\x00"
+    tools:
+      - toolid: 171
+        version: 30319
+        times: 42
+      - toolid: 158
+        version: 30319
+        times: 23
+      - toolid: 170
+        version: 30319
+        times: 128
+      - toolid: 10
+        version: 8168
+        times: 12
+      - toolid: 147
+        version: 30729
+        times: 15
+      - toolid: 1
+        version: 0
+        times: 152
+      - toolid: 175
+        version: 30319
+        times: 7
+      - toolid: 157
+        version: 30319
+        times: 1
+sections:
+  - name: "UPX0"
+    full_name: "UPX0"
+    characteristics: 0xe0000080
+    raw_data_size: 0x0
+    raw_data_offset: 0x400
+    virtual_address: 0x1000
+    virtual_size: 0x3a000
+    pointer_to_relocations: 0x0
+    pointer_to_line_numbers: 0x0
+    number_of_relocations: 0
+    number_of_line_numbers: 0
+  - name: "UPX1"
+    full_name: "UPX1"
+    characteristics: 0xe0000040
+    raw_data_size: 0x10600
+    raw_data_offset: 0x400
+    virtual_address: 0x3b000
+    virtual_size: 0x11000
+    pointer_to_relocations: 0x0
+    pointer_to_line_numbers: 0x0
+    number_of_relocations: 0
+    number_of_line_numbers: 0
+  - name: "UPX2"
+    full_name: "UPX2"
+    characteristics: 0xc0000040
+    raw_data_size: 0x200
+    raw_data_offset: 0x10a00
+    virtual_address: 0x4c000
+    virtual_size: 0x1000
+    pointer_to_relocations: 0x0
+    pointer_to_line_numbers: 0x0
+    number_of_relocations: 0
+    number_of_line_numbers: 0
+data_directories:
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x4c000
+    size: 0x1ac
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x10c00
+    size: 0x19e0
+  - virtual_address: 0x4c1ac
+    size: 0xc
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+  - virtual_address: 0x0
+    size: 0x0
+import_details:
+  - library_name: "ADVAPI32.dll"
+    number_of_functions: 1
+    functions:
+      - name: "EqualSid"
+        rva: 0x4c0a0
+  - library_name: "GDI32.dll"
+    number_of_functions: 1
+    functions:
+      - name: "BitBlt"
+        rva: 0x4c0a8
+  - library_name: "KERNEL32.DLL"
+    number_of_functions: 4
+    functions:
+      - name: "LoadLibraryA"
+        rva: 0x4c0b0
+      - name: "ExitProcess"
+        rva: 0x4c0b4
+      - name: "GetProcAddress"
+        rva: 0x4c0b8
+      - name: "VirtualProtect"
+        rva: 0x4c0bc
+  - library_name: "PSAPI.DLL"
+    number_of_functions: 1
+    functions:
+      - name: "EnumProcessModules"
+        rva: 0x4c0c4
+  - library_name: "SHLWAPI.dll"
+    number_of_functions: 1
+    functions:
+      - name: "PathAppendA"
+        rva: 0x4c0cc
+  - library_name: "USER32.dll"
+    number_of_functions: 1
+    functions:
+      - name: "GetDC"
+        rva: 0x4c0d4
+  - library_name: "WS2_32.dll"
+    number_of_functions: 1
+    functions:
+      - name: "send"
+        ordinal: 19
+        rva: 0x4c0dc
+is_signed: true
+signatures:
+  - subject: "/C=KR/ST=Seoul/L=Jung-gu/O=MarkAny Inc./CN=MarkAny Inc."
+    issuer: "/C=US/O=VeriSign, Inc./OU=VeriSign Trust Network/OU=Terms of use at https://www.verisign.com/rpa (c)10/CN=VeriSign Class 3 Code Signing 2010 CA"
+    thumbprint: "7da0d6c1091e10391c9b2d2d6a90046b534f9f23"
+    version: 3
+    algorithm: "sha1WithRSAEncryption"
+    algorithm_oid: "1.2.840.113549.1.1.5"
+    serial: "7e:f9:a5:29:8a:41:d5:c6:d2:e0:c5:38:3e:8c:09:0f"
+    not_before: 1547510400  # 2019-01-15 00:00:00 UTC
+    not_after: 1580947199  # 2020-02-05 23:59:59 UTC
+    verified: true
+    digest_alg: "sha1"
+    digest: "02a1b44f7b34bd9e68275800280863f654263880"
+    file_digest: "02a1b44f7b34bd9e68275800280863f654263880"
+    number_of_certificates: 4
+    number_of_countersignatures: 1
+    signer_info:
+        digest: "dcb1caf76e0e6a9c463eee5716080f1ef0bfcd5c"
+        digest_alg: "sha1"
+        chain:
+          - issuer: "/C=US/O=VeriSign, Inc./OU=VeriSign Trust Network/OU=Terms of use at https://www.verisign.com/rpa (c)10/CN=VeriSign Class 3 Code Signing 2010 CA"
+            subject: "/C=KR/ST=Seoul/L=Jung-gu/O=MarkAny Inc./CN=MarkAny Inc."
+            thumbprint: "7da0d6c1091e10391c9b2d2d6a90046b534f9f23"
+            version: 3
+            algorithm: "sha1WithRSAEncryption"
+            algorithm_oid: "1.2.840.113549.1.1.5"
+            serial: "7e:f9:a5:29:8a:41:d5:c6:d2:e0:c5:38:3e:8c:09:0f"
+            not_before: 1547510400  # 2019-01-15 00:00:00 UTC
+            not_after: 1580947199  # 2020-02-05 23:59:59 UTC
+          - issuer: "/C=US/O=VeriSign, Inc./OU=VeriSign Trust Network/OU=(c) 2006 VeriSign, Inc. - For authorized use only/CN=VeriSign Class 3 Public Primary Certification Authority - G5"
+            subject: "/C=US/O=VeriSign, Inc./OU=VeriSign Trust Network/OU=Terms of use at https://www.verisign.com/rpa (c)10/CN=VeriSign Class 3 Code Signing 2010 CA"
+            thumbprint: "495847a93187cfb8c71f840cb7b41497ad95c64f"
+            version: 3
+            algorithm: "sha1WithRSAEncryption"
+            algorithm_oid: "1.2.840.113549.1.1.5"
+            serial: "52:00:e5:aa:25:56:fc:1a:86:ed:96:c9:d4:4b:33:c7"
+            not_before: 1265587200  # 2010-02-08 00:00:00 UTC
+            not_after: 1581119999  # 2020-02-07 23:59:59 UTC
+    certificates:
+      - issuer: "/C=US/O=VeriSign, Inc./OU=VeriSign Trust Network/OU=Terms of use at https://www.verisign.com/rpa (c)10/CN=VeriSign Class 3 Code Signing 2010 CA"
+        subject: "/C=KR/ST=Seoul/L=Jung-gu/O=MarkAny Inc./CN=MarkAny Inc."
+        thumbprint: "7da0d6c1091e10391c9b2d2d6a90046b534f9f23"
+        version: 3
+        algorithm: "sha1WithRSAEncryption"
+        algorithm_oid: "1.2.840.113549.1.1.5"
+        serial: "7e:f9:a5:29:8a:41:d5:c6:d2:e0:c5:38:3e:8c:09:0f"
+        not_before: 1547510400  # 2019-01-15 00:00:00 UTC
+        not_after: 1580947199  # 2020-02-05 23:59:59 UTC
+      - issuer: "/C=US/O=VeriSign, Inc./OU=VeriSign Trust Network/OU=(c) 2006 VeriSign, Inc. - For authorized use only/CN=VeriSign Class 3 Public Primary Certification Authority - G5"
+        subject: "/C=US/O=VeriSign, Inc./OU=VeriSign Trust Network/OU=Terms of use at https://www.verisign.com/rpa (c)10/CN=VeriSign Class 3 Code Signing 2010 CA"
+        thumbprint: "495847a93187cfb8c71f840cb7b41497ad95c64f"
+        version: 3
+        algorithm: "sha1WithRSAEncryption"
+        algorithm_oid: "1.2.840.113549.1.1.5"
+        serial: "52:00:e5:aa:25:56:fc:1a:86:ed:96:c9:d4:4b:33:c7"
+        not_before: 1265587200  # 2010-02-08 00:00:00 UTC
+        not_after: 1581119999  # 2020-02-07 23:59:59 UTC
+      - issuer: "/C=ZA/ST=Western Cape/L=Durbanville/O=Thawte/OU=Thawte Certification/CN=Thawte Timestamping CA"
+        subject: "/C=US/O=Symantec Corporation/CN=Symantec Time Stamping Services CA - G2"
+        thumbprint: "6c07453ffdda08b83707c09b82fb3d15f35336b1"
+        version: 3
+        algorithm: "sha1WithRSAEncryption"
+        algorithm_oid: "1.2.840.113549.1.1.5"
+        serial: "7e:93:eb:fb:7c:c6:4e:59:ea:4b:9a:77:d4:06:fc:3b"
+        not_before: 1356048000  # 2012-12-21 00:00:00 UTC
+        not_after: 1609372799  # 2020-12-30 23:59:59 UTC
+      - issuer: "/C=US/O=Symantec Corporation/CN=Symantec Time Stamping Services CA - G2"
+        subject: "/C=US/O=Symantec Corporation/CN=Symantec Time Stamping Services Signer - G4"
+        thumbprint: "65439929b67973eb192d6ff243e6767adf0834e4"
+        version: 3
+        algorithm: "sha1WithRSAEncryption"
+        algorithm_oid: "1.2.840.113549.1.1.5"
+        serial: "0e:cf:f4:38:c8:fe:bf:35:6e:04:d8:6a:98:1b:1a:50"
+        not_before: 1350518400  # 2012-10-18 00:00:00 UTC
+        not_after: 1609286399  # 2020-12-29 23:59:59 UTC
+    countersignatures:
+      - verified: true
+        sign_time: 1564449657  # 2019-07-30 01:20:57 UTC
+        digest: "f8785e43fccb71acc24d6ce308711d1bbc529cee"
+        digest_alg: "sha1"
+        chain:
+          - issuer: "/C=US/O=Symantec Corporation/CN=Symantec Time Stamping Services CA - G2"
+            subject: "/C=US/O=Symantec Corporation/CN=Symantec Time Stamping Services Signer - G4"
+            thumbprint: "65439929b67973eb192d6ff243e6767adf0834e4"
+            version: 3
+            algorithm: "sha1WithRSAEncryption"
+            algorithm_oid: "1.2.840.113549.1.1.5"
+            serial: "0e:cf:f4:38:c8:fe:bf:35:6e:04:d8:6a:98:1b:1a:50"
+            not_before: 1350518400  # 2012-10-18 00:00:00 UTC
+            not_after: 1609286399  # 2020-12-29 23:59:59 UTC
+          - issuer: "/C=ZA/ST=Western Cape/L=Durbanville/O=Thawte/OU=Thawte Certification/CN=Thawte Timestamping CA"
+            subject: "/C=US/O=Symantec Corporation/CN=Symantec Time Stamping Services CA - G2"
+            thumbprint: "6c07453ffdda08b83707c09b82fb3d15f35336b1"
+            version: 3
+            algorithm: "sha1WithRSAEncryption"
+            algorithm_oid: "1.2.840.113549.1.1.5"
+            serial: "7e:93:eb:fb:7c:c6:4e:59:ea:4b:9a:77:d4:06:fc:3b"
+            not_before: 1356048000  # 2012-12-21 00:00:00 UTC
+            not_after: 1609372799  # 2020-12-30 23:59:59 UTC
+overlay:
+    offset: 0x10c00
+    size: 0x19e0

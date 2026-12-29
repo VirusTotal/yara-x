@@ -492,6 +492,14 @@ impl<'a> AuthenticodeParser<'a> {
             countersignature.digest_alg = oid_to_str(tst.hash_algorithm.oid());
             countersignature.digest = tst.hashed_message;
 
+            // The signing time attribute is optional, and many files don't
+            // have it. The time in the timestamp token is always present.
+            if let Some(time) =
+                tst.gen_time.and_then(|t| t.utc_datetime().ok())
+            {
+                countersignature.signing_time = Some(time.unix_timestamp());
+            }
+
             let Some(cs_si_digest) = cs_si
                 .get_signed_attr(&rfc5911::ID_MESSAGE_DIGEST)
                 .map(|value| value.data.as_bytes())

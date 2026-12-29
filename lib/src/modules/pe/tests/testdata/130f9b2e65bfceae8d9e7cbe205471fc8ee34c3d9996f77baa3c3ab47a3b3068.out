@@ -790,6 +790,7 @@ signatures:
         not_after: 1751406415  # 2025-07-01 21:46:55 UTC
     countersignatures:
       - verified: true
+        sign_time: 1634590286  # 2021-10-18 20:51:26 UTC
         digest: "96c1924093c6c5f81cb50cb05529b096ebd746eecb41fe87252f2303dd8f0ce4"
         digest_alg: "sha256"
         chain:

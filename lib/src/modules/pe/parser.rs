@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 
 use bstr::{BStr, ByteSlice};
 use digest;
-use itertools::Itertools;
 use memchr::memmem;
 use nom::branch::{alt, permutation};
 use nom::bytes::complete::{take, take_while_m_n};
@@ -164,55 +163,13 @@ impl AuthenticodeHasher for PE<'_> {
         )?);
 
         // Hash from the end of the security entry in the data directory to the
-        // end of the PE header.
+        // start of the certificate table. The documentation says that the
+        // headers and the sections must be hashed one by one, but that doesn't
+        // work with files where they overlap. For instance, in files packed
+        // with UPX `size_of_headers` goes past the start of the first section.
         digest.update(self.data.get(
             security_data_offset + Self::SIZE_OF_DIR_ENTRY
-                ..self.optional_hdr.size_of_headers as usize,
-        )?);
-
-        // Sections must be sorted by `raw_data_offset`.
-        let sections = self
-            .sections
-            .iter()
-            .sorted_unstable_by_key(|section| section.raw_data_offset);
-
-        let mut sum_of_bytes_hashed =
-            self.optional_hdr.size_of_headers as usize;
-
-        // Disjoint sections can't add up to more bytes than the file length.
-        // Cap the cumulative hashed bytes to `size_of_headers + file length`
-        // (preserving PEs where headers overlap the first section) so a file
-        // with up to `MAX_PE_SECTIONS` overlapping sections can't force the
-        // digest to re-hash the file up to 96 times.
-        let max_bytes_hashed =
-            sum_of_bytes_hashed.saturating_add(self.data.len());
-
-        // Hash each section's data.
-        for section in sections {
-            let section_start = section.raw_data_offset as usize;
-            let section_size = section.raw_data_size as usize;
-            let section_end = section_start.saturating_add(section_size);
-            let section_bytes = self.data.get(section_start..section_end)?;
-
-            sum_of_bytes_hashed =
-                sum_of_bytes_hashed.checked_add(section_size)?;
-
-            if sum_of_bytes_hashed > max_bytes_hashed {
-                return None;
-            }
-
-            digest.update(section_bytes);
-        }
-
-        let extra_hash_len = self
-            .data
-            .len()
-            .checked_sub(cert_table_size as usize)?
-            .checked_sub(sum_of_bytes_hashed)?;
-
-        digest.update(self.data.get(
-            sum_of_bytes_hashed
-                ..sum_of_bytes_hashed.checked_add(extra_hash_len)?,
+                ..cert_table_offset as usize,
         )?);
 
         Some(())
