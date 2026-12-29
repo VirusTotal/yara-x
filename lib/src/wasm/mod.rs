@@ -753,6 +753,9 @@ pub(crate) struct WasmSymbols {
     /// receives the pattern ID and returns a boolean.
     pub check_for_pattern_match: walrus::FunctionId,
 
+    /// Checks if enough patterns matched in one word of the bitmap.
+    pub check_for_pattern_range: walrus::FunctionId,
+
     /// Global variable that contains the value for `filesize`.
     pub filesize: walrus::GlobalId,
 

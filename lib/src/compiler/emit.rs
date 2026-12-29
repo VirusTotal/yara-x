@@ -1701,6 +1701,38 @@ fn consecutive_ranges(
     })
 }
 
+/// Emits code that checks if enough patterns in the range `start..=end` match.
+///
+/// `quantifier` emits the number of patterns that must match, as an `i64`.
+/// The emitted code leaves a boolean in the stack.
+fn emit_pattern_range_match(
+    ctx: &mut EmitContext,
+    start: i32,
+    end: i32,
+    instr: &mut InstrSeqBuilder,
+    quantifier: impl FnOnce(&mut EmitContext, &mut InstrSeqBuilder),
+) {
+    // If the bits for all the patterns fit in a 64-bit word, they can be
+    // counted without calling the host. The word ends at the byte that
+    // contains the last bit, so it never goes past the end of the bitmap. It
+    // may start before the bitmap, but those bits are discarded by the mask.
+    let offset = end / 8 - 7;
+    let shift = start - offset * 8;
+    if shift >= 0 {
+        let mask = (u64::MAX >> (63 - (end - start))) << shift;
+        instr.i32_const(offset);
+        instr.i64_const(mask as i64);
+        quantifier(ctx, instr);
+        instr.call(ctx.wasm_symbols.check_for_pattern_range);
+    } else {
+        instr.i32_const(start);
+        instr.i32_const(end);
+        quantifier(ctx, instr);
+        instr
+            .call(ctx.function_id(wasm::export__pat_range_match.mangled_name));
+    }
+}
+
 fn emit_of_pattern_set(
     ctx: &mut EmitContext,
     ir: &IR,
@@ -1738,12 +1770,15 @@ fn emit_of_pattern_set(
                     instr.i32_const(start);
                     instr.call(ctx.wasm_symbols.check_for_pattern_match);
                 } else {
-                    instr.i32_const(start);
-                    instr.i32_const(end);
-                    instr.i64_const(1);
-                    instr.call(ctx.function_id(
-                        wasm::export__pat_range_match.mangled_name,
-                    ));
+                    emit_pattern_range_match(
+                        ctx,
+                        start,
+                        end,
+                        instr,
+                        |_, instr| {
+                            instr.i64_const(1);
+                        },
+                    );
                 }
             } else {
                 instr.block(I32, |block| {
@@ -1762,12 +1797,15 @@ fn emit_of_pattern_set(
                                     ctx.wasm_symbols.check_for_pattern_match,
                                 );
                             } else {
-                                any_true_block.i32_const(start);
-                                any_true_block.i32_const(end);
-                                any_true_block.i64_const(1);
-                                any_true_block.call(ctx.function_id(
-                                    wasm::export__pat_range_match.mangled_name,
-                                ));
+                                emit_pattern_range_match(
+                                    ctx,
+                                    start,
+                                    end,
+                                    any_true_block,
+                                    |_, instr| {
+                                        instr.i64_const(1);
+                                    },
+                                );
                             }
                             // For every call, except the last one, check the result
                             // and exit early from the block if any of the patterns
@@ -1792,12 +1830,15 @@ fn emit_of_pattern_set(
                     instr.i32_const(start);
                     instr.call(ctx.wasm_symbols.check_for_pattern_match);
                 } else {
-                    instr.i32_const(start);
-                    instr.i32_const(end);
-                    instr.i64_const(end as i64 - start as i64 + 1);
-                    instr.call(ctx.function_id(
-                        wasm::export__pat_range_match.mangled_name,
-                    ));
+                    emit_pattern_range_match(
+                        ctx,
+                        start,
+                        end,
+                        instr,
+                        |_, instr| {
+                            instr.i64_const(end as i64 - start as i64 + 1);
+                        },
+                    );
                 }
             } else {
                 instr.block(I32, |block| {
@@ -1814,13 +1855,17 @@ fn emit_of_pattern_set(
                                     ctx.wasm_symbols.check_for_pattern_match,
                                 );
                             } else {
-                                all_false_block.i32_const(start);
-                                all_false_block.i32_const(end);
-                                all_false_block
-                                    .i64_const(end as i64 - start as i64 + 1);
-                                all_false_block.call(ctx.function_id(
-                                    wasm::export__pat_range_match.mangled_name,
-                                ));
+                                emit_pattern_range_match(
+                                    ctx,
+                                    start,
+                                    end,
+                                    all_false_block,
+                                    |_, instr| {
+                                        instr.i64_const(
+                                            end as i64 - start as i64 + 1,
+                                        );
+                                    },
+                                );
                             }
                             // For every call, except the last one, check the result
                             // and exit early from the block if some of the patterns
@@ -1844,12 +1889,9 @@ fn emit_of_pattern_set(
             let range = ranges.pop().unwrap();
             let start: i32 = (*range.start()).into();
             let end: i32 = (*range.end()).into();
-            instr.i32_const(start);
-            instr.i32_const(end);
-            emit_expr(ctx, ir, *quantifier, instr);
-            instr.call(
-                ctx.function_id(wasm::export__pat_range_match.mangled_name),
-            );
+            emit_pattern_range_match(ctx, start, end, instr, |ctx, instr| {
+                emit_expr(ctx, ir, *quantifier, instr);
+            });
         }
         // All the remaining cases are evaluated using a loop.
         _ => emit_of_pattern_set_with_loop(ctx, ir, of, instr),
