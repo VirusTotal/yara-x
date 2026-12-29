@@ -552,6 +552,35 @@ test("Scanner.setMaxMatchesPerPattern limits match details end to end", () => {
   assert.equal(limited.matches[0].patterns[0].matches.length, 1);
 });
 
+test("scan results report patterns that reached the match limit", () => {
+  const compiler = new Compiler();
+  compiler.addSource(`
+    rule counted {
+      strings:
+        $a = "foo"
+      condition:
+        #a == 3
+    }
+  `);
+
+  const rules = compiler.build();
+  const payload = new TextEncoder().encode("foofoofoo");
+
+  const baseline = rules.scan(payload);
+  assert.equal(baseline.valid, true);
+  assert.equal(baseline.matches.length, 1);
+  assert.deepEqual(baseline.maxMatchesReached, []);
+
+  const scanner = new Scanner(rules);
+  scanner.setMaxMatchesPerPattern(2);
+  const limited = scanner.scan(payload);
+  assert.equal(limited.valid, true);
+  assert.equal(limited.matches.length, 0);
+  assert.deepEqual(limited.maxMatchesReached, [
+    { namespace: "default", rule: "counted", pattern: "$a" },
+  ]);
+});
+
 test("external globals can be defined and overridden per scanner", () => {
   const compiler = new Compiler();
   compiler.defineGlobal("ext_enabled", false);

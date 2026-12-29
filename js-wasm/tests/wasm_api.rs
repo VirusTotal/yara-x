@@ -8,8 +8,8 @@ use wasm_bindgen_test::*;
 use yara_x_js::{WasmCompiler, WasmScanner};
 
 use crate::support::{
-    MetadataValue, ScanResult, assert_match_identifiers, js_error_message,
-    parse_scan_result,
+    MaxMatchesReached, MetadataValue, ScanResult, assert_match_identifiers,
+    js_error_message, parse_scan_result,
 };
 
 fn test_rule() -> &'static str {
@@ -251,6 +251,43 @@ fn scanner_max_matches_per_pattern_limits_results() {
         parse_scan_result(scanner.scan(b"aaaaaa").expect("limited scan"));
     assert_eq!(limited.matches.len(), 1);
     assert_eq!(limited.matches[0].patterns[0].matches.len(), 1);
+}
+
+#[wasm_bindgen_test]
+fn scanner_reports_max_matches_reached() {
+    let rule = r#"
+        rule counted {
+            strings:
+                $a = "foo"
+            condition:
+                #a == 3
+        }
+    "#;
+
+    let mut compiler = WasmCompiler::new();
+    compiler.add_source(rule).expect("rule should compile");
+    let rules = compiler.build().expect("rules should build");
+
+    // With the default limit the rule matches and nothing is reported.
+    let baseline =
+        parse_scan_result(rules.scan(b"foofoofoo").expect("baseline scan"));
+    assert_eq!(baseline.matches.len(), 1);
+    assert!(baseline.max_matches_reached.is_empty());
+
+    // With a limit of 2, `$a` reaches it and the rule doesn't match.
+    let mut scanner = rules.scanner();
+    scanner.set_max_matches_per_pattern(2);
+    let limited =
+        parse_scan_result(scanner.scan(b"foofoofoo").expect("limited scan"));
+    assert!(limited.matches.is_empty());
+    assert_eq!(
+        limited.max_matches_reached,
+        vec![MaxMatchesReached {
+            namespace: "default".to_owned(),
+            rule: "counted".to_owned(),
+            pattern: "$a".to_owned(),
+        }]
+    );
 }
 
 #[wasm_bindgen_test]
