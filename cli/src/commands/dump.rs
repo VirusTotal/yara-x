@@ -44,7 +44,7 @@ pub fn dump() -> Command {
         .about("Show the data produced by YARA modules for a file")
         .long_about(help::DUMP_LONG_HELP)
         .arg(
-            arg!(<FILE>)
+            arg!([FILE])
                 .help("Path to binary file")
                 .value_parser(value_parser!(PathBuf)),
         )
