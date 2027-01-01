@@ -195,3 +195,71 @@ fn test_valid_hash() {
         .build()
         .is_err_and(|err| matches!(err, TlshError::NoValidHash)));
 }
+
+#[test]
+fn test_find_quartiles_shortcut_bounds() {
+    use crate::modules::elf::tlsh::helper::find_quartiles;
+
+    // Sorted ascending input hits pivot == p2 on the first partition,
+    // leaving spl == 0 and sph == 0 so both q1 and q3 rely on the
+    // shortcut_low[spl] = p2 - 1 and shortcut_high[sph] = p2 + 1 bounds.
+    for bucket_count in [128usize, 256usize] {
+        let buckets: Vec<u32> = (1..=(bucket_count as u32)).collect();
+        let q = (bucket_count >> 2) as u32;
+        assert_eq!(find_quartiles(&buckets, bucket_count), (q, 2 * q, 3 * q));
+    }
+
+    // Exercise many distinct distributions (including cases where spl > 0 or
+    // sph > 0 without any pivot inside [p1, p2) or (p2, p3]) and verify
+    // find_quartiles always matches sorted order statistics.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for bucket_count in [128usize, 256usize] {
+        let q = bucket_count >> 2;
+        for _ in 0..200 {
+            let mut buckets = vec![0u32; bucket_count];
+            for b in &mut buckets {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                *b = ((state >> 32) as u32) % 16;
+            }
+            let mut sorted = buckets.clone();
+            sorted.sort_unstable();
+            let expected = (sorted[q - 1], sorted[2 * q - 1], sorted[3 * q - 1]);
+            assert_eq!(find_quartiles(&buckets, bucket_count), expected);
+        }
+    }
+}
+
+#[test]
+fn test_builder_uses_shortcut_bounds() {
+    // Regression test for inputs where quickselect reaches p2 without a pivot
+    // in (p2, p3] (previously returned NoValidHash with q3 == 0) or without a
+    // pivot in [p1, p2) (previously returned a wrong digest with q1 == 0).
+    let cases = [
+        (
+            10,
+            "T1C8D0028E2C5C30C31D312935125553C2E215D1670713F90FE59506549D35F5F0F56D55",
+        ),
+        (
+            220,
+            "T1A1D0124E2C0C30C3D03029310376927F120082BF0303D40F14800304BC3C40FC702E09",
+        ),
+    ];
+
+    for (seed, expected) in cases {
+        let input = (0..20)
+            .map(|i| format!("func_{seed}_{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let mut builder = TlshBuilder::new(
+            BucketKind::Bucket128,
+            ChecksumKind::OneByte,
+            Version::Version4,
+        );
+        builder.update(input.as_bytes());
+        let tlsh = builder.build().expect("valid TLSH hash");
+        assert_eq!(tlsh.hash(), expected);
+    }
+}

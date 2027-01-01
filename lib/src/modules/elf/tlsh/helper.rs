@@ -132,7 +132,7 @@ pub(crate) fn find_quartiles(
     let mut q1 = 0;
     low = 0;
     //for ii in 0..spl {
-    for item in shortcut_low.iter().take(spl) {
+    for item in shortcut_low.iter().take(spl + 1) {
         high = *item;
 
         match high.cmp(&p1) {
@@ -159,7 +159,7 @@ pub(crate) fn find_quartiles(
 
     let mut q3 = 0;
     high = end;
-    for item in shortcut_high.iter().take(sph) {
+    for item in shortcut_high.iter().take(sph + 1) {
         low = *item;
         match low.cmp(&p3) {
             Less => {
