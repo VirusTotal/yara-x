@@ -249,3 +249,193 @@ fn pt_dynamic_cap() {
         Some(ElfParser::MAX_DYNAMIC_ENTRIES as i64)
     );
 }
+
+#[allow(clippy::too_many_arguments)]
+fn push_elf64_ehdr(
+    buf: &mut Vec<u8>,
+    e_type: u16,
+    entry: u64,
+    ph_offset: u64,
+    ph_count: u16,
+    sh_offset: u64,
+    sh_count: u16,
+) {
+    buf.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0]);
+    buf.extend_from_slice(&[0u8; 8]);
+    buf.extend_from_slice(&e_type.to_le_bytes());
+    buf.extend_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    buf.extend_from_slice(&1u32.to_le_bytes()); // version
+    buf.extend_from_slice(&entry.to_le_bytes());
+    buf.extend_from_slice(&ph_offset.to_le_bytes());
+    buf.extend_from_slice(&sh_offset.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes()); // flags
+    buf.extend_from_slice(&64u16.to_le_bytes()); // ehsize
+    buf.extend_from_slice(&56u16.to_le_bytes()); // phentsize
+    buf.extend_from_slice(&ph_count.to_le_bytes());
+    buf.extend_from_slice(&64u16.to_le_bytes()); // shentsize
+    buf.extend_from_slice(&sh_count.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // shstrndx
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_elf64_phdr(
+    buf: &mut Vec<u8>,
+    p_type: u32,
+    flags: u32,
+    offset: u64,
+    vaddr: u64,
+    filesz: u64,
+    memsz: u64,
+) {
+    buf.extend_from_slice(&p_type.to_le_bytes());
+    buf.extend_from_slice(&flags.to_le_bytes());
+    buf.extend_from_slice(&offset.to_le_bytes());
+    buf.extend_from_slice(&vaddr.to_le_bytes());
+    buf.extend_from_slice(&vaddr.to_le_bytes()); // paddr
+    buf.extend_from_slice(&filesz.to_le_bytes());
+    buf.extend_from_slice(&memsz.to_le_bytes());
+    buf.extend_from_slice(&0x1000u64.to_le_bytes()); // align
+}
+
+fn push_elf64_shdr(
+    buf: &mut Vec<u8>,
+    sh_type: u32,
+    addr: u64,
+    offset: u64,
+    size: u64,
+) {
+    buf.extend_from_slice(&0u32.to_le_bytes()); // name
+    buf.extend_from_slice(&sh_type.to_le_bytes());
+    buf.extend_from_slice(&0u64.to_le_bytes()); // flags
+    buf.extend_from_slice(&addr.to_le_bytes());
+    buf.extend_from_slice(&offset.to_le_bytes());
+    buf.extend_from_slice(&size.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes()); // link
+    buf.extend_from_slice(&0u32.to_le_bytes()); // info
+    buf.extend_from_slice(&1u64.to_le_bytes()); // addralign
+    buf.extend_from_slice(&0u64.to_le_bytes()); // entsize
+}
+
+#[test]
+fn entry_point_respects_file_size_and_eof() {
+    use crate::modules::elf::parser::ElfParser;
+
+    const ET_REL: u16 = 1;
+    const ET_EXEC: u16 = 2;
+    const PT_LOAD: u32 = 1;
+    const PF_RX: u32 = 5;
+    const PF_RWX: u32 = 7;
+    const SHT_PROGBITS: u32 = 1;
+
+    // Control: entry point inside file-backed PT_LOAD resolves normally.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x400000, 64, 1, 0, 0);
+    push_elf64_phdr(&mut elf, PT_LOAD, PF_RX, 0x100, 0x400000, 0x100, 0x100);
+    elf.resize(0x200, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, Some(0x100));
+
+    // Entry point in zero-filled .bss tail past EOF must not resolve.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x400f00, 64, 1, 0, 0);
+    push_elf64_phdr(&mut elf, PT_LOAD, PF_RX, 0x100, 0x400000, 0x100, 0x2000);
+    elf.resize(0x200, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, None);
+
+    // Entry point in zero-filled .bss tail must not resolve even when the
+    // file is large enough to contain unrelated bytes at p_offset + delta.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x400f00, 64, 1, 0, 0);
+    push_elf64_phdr(&mut elf, PT_LOAD, PF_RX, 0x100, 0x400000, 0x100, 0x2000);
+    elf.resize(0x3000, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, None);
+
+    // Page-congruent non-writable PT_LOAD with p_memsz > p_filesz: the kernel
+    // keeps the remainder of the last file page mapped read-only, while the
+    // following anonymous page is zero-filled.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x401800, 64, 1, 0, 0);
+    push_elf64_phdr(
+        &mut elf, PT_LOAD, PF_RX, 0x1000, 0x401000, 0x200, 0x2000,
+    );
+    elf.resize(0x3000, 0);
+    assert_eq!(
+        ElfParser::new().parse(&elf).unwrap().entry_point,
+        Some(0x1800)
+    );
+
+    // Same non-writable segment, but entry point falls in the next anonymous
+    // page (>= page_align_up(p_vaddr + p_filesz)), so it must not resolve.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x402000, 64, 1, 0, 0);
+    push_elf64_phdr(
+        &mut elf, PT_LOAD, PF_RX, 0x1000, 0x401000, 0x200, 0x2000,
+    );
+    elf.resize(0x3000, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, None);
+
+    // Page-congruent writable PT_LOAD with p_memsz > p_filesz: the kernel
+    // zeroes the partial tail page past p_filesz, so 0x401800 must not resolve.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x401800, 64, 1, 0, 0);
+    push_elf64_phdr(
+        &mut elf, PT_LOAD, PF_RWX, 0x1000, 0x401000, 0x200, 0xa00,
+    );
+    elf.resize(0x3000, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, None);
+
+    // Page-congruent overlapping pure-.bss PT_LOAD (p_filesz == 0, p_memsz > 0)
+    // replaces earlier file-backed pages with anonymous zero pages.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x401000, 64, 2, 0, 0);
+    push_elf64_phdr(
+        &mut elf, PT_LOAD, PF_RX, 0x1000, 0x401000, 0x1000, 0x1000,
+    );
+    push_elf64_phdr(&mut elf, PT_LOAD, PF_RWX, 0x1000, 0x401000, 0, 0x1000);
+    elf.resize(0x2000, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, None);
+
+    // Page-rounded head and tail of a page-congruent PT_LOAD resolve to their
+    // corresponding file offsets.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x401020, 64, 1, 0, 0);
+    push_elf64_phdr(
+        &mut elf, PT_LOAD, PF_RX, 0x1100, 0x401100, 0x100, 0x100,
+    );
+    elf.resize(0x2000, 0);
+    assert_eq!(
+        ElfParser::new().parse(&elf).unwrap().entry_point,
+        Some(0x1020)
+    );
+
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x401800, 64, 1, 0, 0);
+    push_elf64_phdr(
+        &mut elf, PT_LOAD, PF_RX, 0x1100, 0x401100, 0x100, 0x100,
+    );
+    elf.resize(0x2000, 0);
+    assert_eq!(
+        ElfParser::new().parse(&elf).unwrap().entry_point,
+        Some(0x1800)
+    );
+
+    // PT_LOAD whose p_filesz extends past EOF must not resolve past EOF.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_EXEC, 0x400f00, 64, 1, 0, 0);
+    push_elf64_phdr(&mut elf, PT_LOAD, PF_RX, 0x100, 0x400000, 0x2000, 0x2000);
+    elf.resize(0x200, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, None);
+
+    // ET_REL section whose resolved offset is past EOF must not resolve.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_REL, 0x1010, 0, 0, 64, 1);
+    push_elf64_shdr(&mut elf, SHT_PROGBITS, 0x1000, 0x5000, 0x100);
+    elf.resize(0x200, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, None);
+
+    // ET_REL control: in-bounds section offset resolves normally.
+    let mut elf = Vec::new();
+    push_elf64_ehdr(&mut elf, ET_REL, 0x1010, 0, 0, 64, 1);
+    push_elf64_shdr(&mut elf, SHT_PROGBITS, 0x1000, 0x100, 0x100);
+    elf.resize(0x200, 0);
+    assert_eq!(ElfParser::new().parse(&elf).unwrap().entry_point, Some(0x110));
+}

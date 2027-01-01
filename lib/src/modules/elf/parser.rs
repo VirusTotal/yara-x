@@ -161,6 +161,8 @@ impl ElfParser {
                 elf_type,
                 segments.as_deref().unwrap_or(&[]),
                 sections.as_deref().unwrap_or(&[]),
+                &mut load_map,
+                elf.len(),
                 ehdr.entry_point,
             )
             .map(|offset| offset as i64)
@@ -237,6 +239,7 @@ impl ElfParser {
     const ELF_DATA_2MSB: u8 = 0x02;
     const ELF_PT_LOAD: u32 = 0x01;
     const ELF_PT_DYNAMIC: u32 = 0x02;
+    const ELF_PF_W: u32 = 0x02;
     const ELF_SHN_LORESERVE: u16 = 0xFF00;
     const ELF_DT_NULL: u64 = 0;
     const ELF_SHT_NULL: u32 = 0;
@@ -273,25 +276,23 @@ impl ElfParser {
         elf_type: EnumOrUnknown<elf::Type>,
         segments: &[Phdr],
         sections: &[Shdr],
+        load_map: &mut Option<LoadMap>,
+        file_len: usize,
         rva: u64,
     ) -> Option<u64> {
         match elf_type.enum_value() {
             // Executables (`ET_EXEC`) and shared libraries / PIE executables
             // (`ET_DYN`) are execution-view files mapped by the loader using
-            // program headers; section headers are optional and may be
-            // stripped. Only `PT_LOAD` segments are mapped into memory, in
-            // program header table order (later mappings replace earlier ones
-            // at overlapping addresses). Search from the back so the last
-            // matching `PT_LOAD` wins, and ignore segments with overflowing
-            // address ranges instead of aborting the search.
-            Ok(elf::Type::ET_EXEC) | Ok(elf::Type::ET_DYN) => segments
-                .iter()
-                .filter(|s| s.type_ == Self::ELF_PT_LOAD)
-                .rfind(|s| {
-                    s.virt_addr_range()
-                        .is_some_and(|range| range.contains(&rva))
+            // `PT_LOAD` program headers; section headers are optional and may
+            // be stripped. Reuse the loader-order `LoadMap` so overlapping
+            // mappings, zero-filled `.bss` tails, and file bounds match
+            // runtime mapping semantics.
+            Ok(elf::Type::ET_EXEC) | Ok(elf::Type::ET_DYN) => load_map
+                .get_or_insert_with(|| {
+                    LoadMap::from_segments(segments, file_len)
                 })
-                .and_then(|s| s.offset.checked_add(rva - s.virt_addr)),
+                .translate(rva)
+                .map(|offset| offset as u64),
             // Other ELF types (primarily `ET_REL` relocatable object files)
             // are linking-view files without program headers, so translate
             // through the section headers instead.
@@ -304,7 +305,8 @@ impl ElfParser {
                 .find(|s| {
                     s.addr_range().is_some_and(|range| range.contains(&rva))
                 })
-                .and_then(|s| s.offset.checked_add(rva - s.addr)),
+                .and_then(|s| s.offset.checked_add(rva - s.addr))
+                .filter(|&offset| offset < file_len as u64),
         }
     }
 
@@ -724,7 +726,24 @@ impl LoadMap {
         let file_len = file_len as u64;
 
         for s in segments {
-            if s.type_ != ElfParser::ELF_PT_LOAD || s.file_size == 0 {
+            if s.type_ != ElfParser::ELF_PT_LOAD
+                || (s.file_size == 0 && s.mem_size == 0)
+            {
+                continue;
+            }
+
+            // A pure-`.bss` segment (`p_filesz == 0, p_memsz > 0`) maps
+            // anonymous zero-filled pages over `[start, end)`, clearing any
+            // earlier file-backed mappings at those addresses.
+            if s.file_size == 0 {
+                if let Some(raw_mem_end) = s.virt_addr.checked_add(s.mem_size)
+                {
+                    let clear_start = s.virt_addr & !Self::PAGE_MASK;
+                    let clear_end = Self::page_align_up(raw_mem_end);
+                    if clear_start < clear_end {
+                        map.clear_range(clear_start, clear_end);
+                    }
+                }
                 continue;
             }
 
@@ -736,7 +755,10 @@ impl LoadMap {
             // The kernel maps file-backed segments at 4 KiB page boundaries
             // when `p_vaddr` and `p_offset` are congruent modulo PAGE_SIZE:
             // the start rounds down, and trailing bytes in the last page stay
-            // file-backed unless `p_memsz > p_filesz` zeroes them for `.bss`.
+            // file-backed unless `p_memsz > p_filesz` on a writable (`PF_W`)
+            // segment zeroes them for `.bss`. On non-writable segments, the
+            // kernel's zeroing of the partial page fails and leaves the file
+            // bytes mapped through the end of that page.
             let page_off = s.virt_addr & Self::PAGE_MASK;
             let page_aligned = (s.offset & Self::PAGE_MASK) == page_off
                 && s.offset >= page_off;
@@ -747,33 +769,35 @@ impl LoadMap {
                 (s.virt_addr, s.offset)
             };
 
-            let Some(avail) = file_len.checked_sub(map_off) else {
-                continue;
-            };
+            let is_writable = (s.flags & ElfParser::ELF_PF_W) != 0;
+            let file_backed_end =
+                if page_aligned && (s.mem_size <= s.file_size || !is_writable)
+                {
+                    Self::page_align_up(raw_file_end)
+                } else {
+                    raw_file_end
+                };
 
-            let file_backed_end = if page_aligned && s.mem_size <= s.file_size {
-                Self::page_align_up(raw_file_end)
-            } else {
-                raw_file_end
-            };
-
-            let mapped_len = (file_backed_end - map_vaddr).min(avail);
+            let mapped_len = file_len
+                .checked_sub(map_off)
+                .map_or(0, |avail| (file_backed_end - map_vaddr).min(avail));
             if mapped_len > 0 {
                 map.insert(map_vaddr, map_vaddr + mapped_len, map_off);
             }
 
             // Clear any earlier mappings covered by this segment's zero-filled
-            // `.bss` tail.
+            // `.bss` tail or beyond-EOF portion.
             if s.mem_size > s.file_size
                 && let Some(raw_mem_end) = s.virt_addr.checked_add(s.mem_size)
             {
+                let bss_start = map_vaddr + mapped_len;
                 let bss_end = if page_aligned {
                     Self::page_align_up(raw_mem_end)
                 } else {
                     raw_mem_end
                 };
-                if bss_end > raw_file_end {
-                    map.clear_range(raw_file_end, bss_end);
+                if bss_end > bss_start {
+                    map.clear_range(bss_start, bss_end);
                 }
             }
         }
@@ -897,11 +921,6 @@ impl Phdr {
         let start = usize::try_from(self.offset).ok()?;
         let size = usize::try_from(self.file_size).unwrap_or(usize::MAX);
         Some(start..start.saturating_add(size))
-    }
-
-    /// Returns the segment's virtual address range.
-    pub fn virt_addr_range(&self) -> Option<Range<u64>> {
-        Some(self.virt_addr..self.virt_addr.checked_add(self.mem_size)?)
     }
 }
 
